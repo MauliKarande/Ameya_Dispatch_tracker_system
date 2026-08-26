@@ -408,7 +408,7 @@ public class TallyInvoiceService {
         // Consignee (Ship To) mirrors the party's own address — mirrors Python's build_xml,
         // which is the proven-working reference for populating this field in Tally's Party Details screen
         String consigneeMname = mailingName;
-        String consigneeAddrBlock = addrListXml("UDF:PROFINVCONGADDSTO", addrLines);
+        String consigneeAddrBlock = udfAddrListXml("PROFINVCONGADDSTO", "8017", addrLines);
 
         // Inventory entries
         StringBuilder invXml = new StringBuilder();
@@ -552,41 +552,38 @@ public class TallyInvoiceService {
                     <UDF:AATPLRATELINEAB.LIST DESC="`AATPLRate LineAB`" ISLIST="YES" TYPE="String" INDEX="9002">
                      <UDF:AATPLRATELINEAB DESC="`AATPLRate LineAB`">%s</UDF:AATPLRATELINEAB>
                     </UDF:AATPLRATELINEAB.LIST>
-                    <UDF:PROFINVSELTERMS.LIST DESC="`PROFINVSelTerms`" ISLIST="YES" TYPE="String" INDEX="8001">
+                    <UDF:PROFINVSELTERMS.LIST DESC="`PROFINVSelTerms`" ISLIST="YES" TYPE="String" INDEX="8010">
                      <UDF:PROFINVSELTERMS DESC="`PROFINVSelTerms`">%s</UDF:PROFINVSELTERMS>
                     </UDF:PROFINVSELTERMS.LIST>
-                    <UDF:PROFINVCONGNAMESTO.LIST DESC="`PROFINVCONGNAMESTO`" ISLIST="YES" TYPE="String" INDEX="8002">
+                    <UDF:PROFINVCONGNAMESTO.LIST DESC="`PROFINVCONGNAMESTO`" ISLIST="YES" TYPE="String" INDEX="8016">
                      <UDF:PROFINVCONGNAMESTO DESC="`PROFINVCONGNAMESTO`">%s</UDF:PROFINVCONGNAMESTO>
                     </UDF:PROFINVCONGNAMESTO.LIST>
                 %s
-                    <UDF:PROFINVBUYNAMESTO.LIST DESC="`PROFINVBUYNAMESTO`" ISLIST="YES" TYPE="String" INDEX="8004">
-                     <UDF:PROFINVBUYNAMESTO DESC="`PROFINVBUYNAMESTO`">%s</UDF:PROFINVBUYNAMESTO>
-                    </UDF:PROFINVBUYNAMESTO.LIST>
-                    <UDF:PROFINVBUYADDSTO.LIST DESC="`PROFINVBUYAddSTO`" ISLIST="YES" TYPE="String" INDEX="8005">
+                    <UDF:PROFINVBUYADDSTO.LIST DESC="`PROFINVBUYAddSTO`" ISLIST="YES" TYPE="String" INDEX="8019">
                      <UDF:PROFINVBUYADDSTO DESC="`PROFINVBUYAddSTO`">%s</UDF:PROFINVBUYADDSTO>
                     </UDF:PROFINVBUYADDSTO.LIST>
-                    <UDF:PROPOSTSHIPPRECARRRIAGE.LIST DESC="`PROpostShipPrecarrriage`" ISLIST="YES" TYPE="String" INDEX="8011">
+                    <UDF:PROPOSTSHIPPRECARRRIAGE.LIST DESC="`PROpostShipPrecarrriage`" ISLIST="YES" TYPE="String" INDEX="8020">
                      <UDF:PROPOSTSHIPPRECARRRIAGE DESC="`PROpostShipPrecarrriage`">BY ROAD</UDF:PROPOSTSHIPPRECARRRIAGE>
                     </UDF:PROPOSTSHIPPRECARRRIAGE.LIST>
-                    <UDF:PROPOSTSHIPVESSELNAME.LIST DESC="`PROpostShipVesselName`" ISLIST="YES" TYPE="String" INDEX="8013">
+                    <UDF:PROPOSTSHIPVESSELNAME.LIST DESC="`PROpostShipVesselName`" ISLIST="YES" TYPE="String" INDEX="8024">
                      <UDF:PROPOSTSHIPVESSELNAME DESC="`PROpostShipVesselName`">%s</UDF:PROPOSTSHIPVESSELNAME>
                     </UDF:PROPOSTSHIPVESSELNAME.LIST>
-                    <UDF:PROPOSTSHIPPROVPORTLOADING.LIST DESC="`PROpostShipProvPortLoading`" ISLIST="YES" TYPE="String" INDEX="8014">
+                    <UDF:PROPOSTSHIPPROVPORTLOADING.LIST DESC="`PROpostShipProvPortLoading`" ISLIST="YES" TYPE="String" INDEX="8025">
                      <UDF:PROPOSTSHIPPROVPORTLOADING DESC="`PROpostShipProvPortLoading`">%s</UDF:PROPOSTSHIPPROVPORTLOADING>
                     </UDF:PROPOSTSHIPPROVPORTLOADING.LIST>
-                    <UDF:PROPOSTSHIPPORTOFDISC.LIST DESC="`PROpostShipPortofDisc`" ISLIST="YES" TYPE="String" INDEX="8015">
+                    <UDF:PROPOSTSHIPPORTOFDISC.LIST DESC="`PROpostShipPortofDisc`" ISLIST="YES" TYPE="String" INDEX="8028">
                      <UDF:PROPOSTSHIPPORTOFDISC DESC="`PROpostShipPortofDisc`">%s</UDF:PROPOSTSHIPPORTOFDISC>
                     </UDF:PROPOSTSHIPPORTOFDISC.LIST>
-                    <UDF:PROPOSTSHIPPROVFINALDEST.LIST DESC="`PROpostShipProvFinalDest`" ISLIST="YES" TYPE="String" INDEX="8016">
+                    <UDF:PROPOSTSHIPPROVFINALDEST.LIST DESC="`PROpostShipProvFinalDest`" ISLIST="YES" TYPE="String" INDEX="8029">
                      <UDF:PROPOSTSHIPPROVFINALDEST DESC="`PROpostShipProvFinalDest`">%s</UDF:PROPOSTSHIPPROVFINALDEST>
                     </UDF:PROPOSTSHIPPROVFINALDEST.LIST>
-                    <UDF:PROPOSTSHIPCOUNTRYNAME.LIST DESC="`PROpostShipCountryName`" ISLIST="YES" TYPE="String" INDEX="8017">
+                    <UDF:PROPOSTSHIPCOUNTRYNAME.LIST DESC="`PROpostShipCountryName`" ISLIST="YES" TYPE="String" INDEX="8032">
                      <UDF:PROPOSTSHIPCOUNTRYNAME DESC="`PROpostShipCountryName`">%s</UDF:PROPOSTSHIPCOUNTRYNAME>
                     </UDF:PROPOSTSHIPCOUNTRYNAME.LIST>
-                    <UDF:STOBTCHDETNETWT.LIST DESC="`StoBtchDetNetWt`" ISLIST="YES" TYPE="String" INDEX="8220">
+                    <UDF:STOBTCHDETNETWT.LIST DESC="`StoBtchDetNetWt`" ISLIST="YES" TYPE="String" INDEX="8121">
                      <UDF:STOBTCHDETNETWT DESC="`StoBtchDetNetWt`">%s</UDF:STOBTCHDETNETWT>
                     </UDF:STOBTCHDETNETWT.LIST>
-                    <UDF:STOBTCHDETGROSSWT.LIST DESC="`StoBtchDetGrossWt`" ISLIST="YES" TYPE="String" INDEX="8221">
+                    <UDF:STOBTCHDETGROSSWT.LIST DESC="`StoBtchDetGrossWt`" ISLIST="YES" TYPE="String" INDEX="8122">
                      <UDF:STOBTCHDETGROSSWT DESC="`StoBtchDetGrossWt`">%s</UDF:STOBTCHDETGROSSWT>
                     </UDF:STOBTCHDETGROSSWT.LIST>
                     <UDF:STOBOXSIZE.LIST DESC="`StoBoxSize`" ISLIST="YES" TYPE="String" INDEX="8228">
@@ -615,7 +612,6 @@ public class TallyInvoiceService {
                 ex, curr,
                 escXml(nvl(req.getTerms())),
                 escXml(consigneeMname), consigneeAddrBlock,
-                escXml(basicBuyerName),
                 escXml(!buyerAddr.isEmpty() ? buyerAddr : String.join("; ", addrLines)),
                 mode,
                 nvl(req.getPortLoading()), nvl(req.getPortDischarge()),
@@ -638,6 +634,22 @@ public class TallyInvoiceService {
         if (lines == null || lines.isEmpty()) return "";
         StringBuilder sb = new StringBuilder("      <").append(tag).append(".LIST TYPE=\"String\">\n");
         for (String l : lines) sb.append("       <").append(tag).append(">").append(escXml(l)).append("</").append(tag).append(">\n");
+        sb.append("      </").append(tag).append(".LIST>");
+        return sb.toString();
+    }
+
+    // Custom UDF fields (unlike native ones) must carry DESC + INDEX or Tally
+    // cannot bind the incoming value to the field defined in its TDL.
+    private String udfAddrListXml(String field, String index, List<String> lines) {
+        if (lines == null || lines.isEmpty()) return "";
+        String tag = "UDF:" + field;
+        String desc = "`" + field + "`";
+        StringBuilder sb = new StringBuilder("      <").append(tag)
+                .append(".LIST DESC=\"").append(desc).append("\" ISLIST=\"YES\" TYPE=\"String\" INDEX=\"").append(index).append("\">\n");
+        for (String l : lines) {
+            sb.append("       <").append(tag).append(" DESC=\"").append(desc).append("\">")
+              .append(escXml(l)).append("</").append(tag).append(">\n");
+        }
         sb.append("      </").append(tag).append(".LIST>");
         return sb.toString();
     }
