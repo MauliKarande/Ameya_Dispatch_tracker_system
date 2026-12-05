@@ -24,3 +24,19 @@ backup-database/
 
 # Tally custom data - runtime file, changes frequently
 ameya_custom_data.json
+
+# Generated reports
+reports/
+
+# Local secrets (alert key etc.)
+local-secrets.properties
+
+# Local backups, data copies and rotated logs - never commit (customer data / DB dumps)
+backups/
+db-backups/
+migration/
+split-preview/
+*.sql
+*.bak
+dispatch-tracker.log*
+deleted-*-backup-*.txt
