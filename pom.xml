@@ -103,6 +103,13 @@
             <version>1.3.30</version>
         </dependency>
 
+        <!-- PDFBox - reads the total out of an uploaded invoice PDF to cross-check the DL amount -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>pdfbox</artifactId>
+            <version>2.0.31</version>
+        </dependency>
+
         <!-- Test -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
