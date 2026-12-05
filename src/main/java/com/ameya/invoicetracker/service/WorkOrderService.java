@@ -29,4 +29,12 @@ public interface WorkOrderService {
     List<WorkOrderSummaryDTO> getReadyForDispatch();
     void deleteInvoicePdf(Long fileId, String username);
     WorkOrderSummaryDTO getSummaryById(Long id);
+    InvoiceCheckDTO checkInvoicePdf(Long id, MultipartFile pdfFile);
+    InvoiceCheckDTO getLatestInvoiceCheck(Long id);
+    InvoiceCheckDTO runInvoiceCheck(Long id);
+    RevisionDiffDTO getRevisionChanges(Long id, int version);
+    java.util.Map<String, Object> invoiceNumberInUse(String number, Long excludeId);
+    InvoiceSplitDTO previewInvoiceSplit(Long id);
+    InvoiceSplitDTO generateInvoiceSplit(Long id, String username, boolean regenerate);
+    int deleteInvoiceSplit(Long id, String username);
 }

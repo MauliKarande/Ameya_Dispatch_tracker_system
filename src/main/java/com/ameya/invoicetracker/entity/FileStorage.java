@@ -61,8 +61,32 @@ public class FileStorage {
     @Builder.Default
     private boolean amountVerified = false;
 
+    // ── PO-wise split invoices ───────────────────────────────────────────
+    // A SPLIT file is one purchase order lifted out of the invoice named by parentFileId. The
+    // parent stays the uploaded original and is never altered.
+
+    @Column(name = "parent_file_id")
+    private Long parentFileId;
+
+    @Column(name = "split_suffix", length = 8)
+    private String splitSuffix;
+
+    @Column(name = "split_po_number", length = 60)
+    private String splitPoNumber;
+
+    @Column(name = "split_amount")
+    private Double splitAmount;
+
+    @Column(name = "split_generated_at")
+    private LocalDateTime splitGeneratedAt;
+
     @PrePersist
     protected void onCreate() { uploadedAt = LocalDateTime.now(); }
 
-    public enum FileType { EXCEL, PDF, PACKING }
+    /**
+     * SPLIT is deliberately its own type rather than another PDF: the invoice checker and the
+     * re-check runner both take "the latest PDF" as the invoice for a DL, and a split must never
+     * be mistaken for it.
+     */
+    public enum FileType { EXCEL, PDF, PACKING, SPLIT }
 }

@@ -20,10 +20,17 @@ public class WorkOrderSummaryDTO {
     private String packagingStatus;
     private String invoiceStatus;
     private String invoiceNumber;
+    private boolean invoiceCancelled;
+    private java.time.LocalDateTime invoiceCancelledAt;
+    private String invoiceCancelledBy;
+    private String invoiceCancelReason;
     private java.time.LocalDate invoiceDate;
     private String readyForDispatchStatus;
     private String collectionStatus;
     private LocalDateTime collectionUpdatedAt;
+    /** Invoice mail to the customer: SENT, DELIVERED, BOUNCED, DELAYED, WAITING, FAILED, MONTHLY, NOT_SENT or null. */
+    private String mailStatus;
+    private String mailDetail;
     private boolean hasNote;
     private boolean hasInvoiceIssue;
     private String supplyStatus;   // NONE / SHORT / EXCEED / BOTH

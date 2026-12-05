@@ -22,6 +22,25 @@ import java.util.regex.Pattern;
 @Slf4j
 public class TallyInvoiceService {
 
+    // Built from the codepoint at runtime rather than embedded as a source literal:
+    // javac was reading this .java file with the wrong platform encoding and silently
+    // corrupting the literal Rupee sign into "?", which broke Tally's amount-string
+    // parsing (it requires this exact symbol) and caused it to silently drop every
+    // RATE/AMOUNT tag containing it.
+    private static final String RS = new String(Character.toChars(0x20B9));
+    // Same reasoning as RS: Tally's Euro currency master is configured with the actual
+    // "€" symbol (unlike Dollar/Pound, whose masters use plain text "DOLLAR"/"POUND"),
+    // so the Euro sign must reach Tally intact too — built at runtime for the same reason.
+    private static final String ES = new String(Character.toChars(0x20AC));
+    // Sent on the wire in place of the raw ES character. Confirmed live: even with ES
+    // correctly UTF-8 end-to-end (verified via diagnostic logging), Tally's HTTP-XML
+    // listener displayed EX Currency as mojibake ("â¬"), meaning it decodes incoming
+    // bytes using a single-byte Windows codepage rather than honoring UTF-8. "&#8364;"
+    // is a pure-ASCII XML numeric character reference — identical bytes under any
+    // single-byte codepage — so any XML-compliant parser resolves it to the correct
+    // U+20AC codepoint at parse time, before Tally's codepage assumption ever applies.
+    private static final String EURO_ENTITY = "&#8364;";
+
     @Value("${app.tally.url:http://localhost:9000}")
     private String tallyUrl;
 
@@ -70,17 +89,20 @@ public class TallyInvoiceService {
         String xml = buildXml(parts, req, addrLines, mailingName);
         String url = resolveTallyUrl(req.getTallyServer());
         log.info("Sending invoice XML to Tally at {} for party={} voucher={}", url, req.getPartyTally(), req.getVoucherNumber());
+        log.info("RS constant diagnostic: codePoint=U+{} utf8ByteLen={}",
+                Integer.toHexString(RS.codePointAt(0)).toUpperCase(),
+                RS.getBytes(StandardCharsets.UTF_8).length);
+        log.info("Full outgoing XML:\n{}", xml);
 
         try {
             HttpClient client = HttpClient.newBuilder()
                     .connectTimeout(Duration.ofSeconds(15)).build();
             HttpRequest httpReq = HttpRequest.newBuilder()
                     .uri(URI.create(url))
-                    .header("Content-Type", "application/xml")
+                    .header("Content-Type", "application/xml; charset=UTF-8")
                     .POST(HttpRequest.BodyPublishers.ofString(xml, StandardCharsets.UTF_8))
                     .timeout(Duration.ofSeconds(30)).build();
-            HttpResponse<String> resp = client.send(httpReq, HttpResponse.BodyHandlers.ofString());
-            String body = resp.body();
+            String body = tallyText(client.send(httpReq, HttpResponse.BodyHandlers.ofByteArray()));
             log.info("Tally response: {}", body.length() > 200 ? body.substring(0, 200) : body);
             // Save last voucher number on success
             if (body.contains("<CREATED>1</CREATED>") || body.contains("<ALTERED>1</ALTERED>")) {
@@ -131,10 +153,10 @@ public class TallyInvoiceService {
             HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
             HttpRequest httpReq = HttpRequest.newBuilder()
                     .uri(URI.create(url))
-                    .header("Content-Type", "application/xml")
+                    .header("Content-Type", "application/xml; charset=UTF-8")
                     .POST(HttpRequest.BodyPublishers.ofString(xml, StandardCharsets.UTF_8))
                     .timeout(Duration.ofSeconds(15)).build();
-            String body = client.send(httpReq, HttpResponse.BodyHandlers.ofString()).body();
+            String body = tallyText(client.send(httpReq, HttpResponse.BodyHandlers.ofByteArray()));
             Map<String, Object> result = parseLedgerAddressXml(body, partyName);
             if (result != null) log.info("Fetched live ledger address from Tally for '{}'", partyName);
             else log.warn("No ledger address found in Tally for '{}'", partyName);
@@ -282,10 +304,10 @@ public class TallyInvoiceService {
 
                 HttpRequest httpReq = HttpRequest.newBuilder()
                         .uri(URI.create(url))
-                        .header("Content-Type", "application/xml")
+                        .header("Content-Type", "application/xml; charset=UTF-8")
                         .POST(HttpRequest.BodyPublishers.ofString(xml, StandardCharsets.UTF_8))
                         .timeout(Duration.ofSeconds(15)).build();
-                String body = client.send(httpReq, HttpResponse.BodyHandlers.ofString()).body();
+                String body = tallyText(client.send(httpReq, HttpResponse.BodyHandlers.ofByteArray()));
 
                 boolean exists     = stockItemExistsInResponse(body, partNo);
                 String  closingQty = parseClosingBalance(body);
@@ -345,8 +367,14 @@ public class TallyInvoiceService {
     }
 
     // ── Create invoice folder + blank PDFs ───────────────────────────────
-    public String createFolders(String voucherNumber, String partyTally, String airSea, String mainFolder) {
-        String party = partyTally.toUpperCase().replaceAll("[\\\\/:*?\"<>|]", "_");
+    public String createFolders(String voucherNumber, String partyTally, String airSea, String mainFolder, boolean multiBox) {
+        return createFolders(voucherNumber, partyTally, airSea, mainFolder, multiBox, false);
+    }
+
+    /** keepCase: use the party name as given (a folder-name override) instead of upper-casing it. */
+    public String createFolders(String voucherNumber, String partyTally, String airSea, String mainFolder,
+                                boolean multiBox, boolean keepCase) {
+        String party = (keepCase ? partyTally : partyTally.toUpperCase()).replaceAll("[\\\\/:*?\"<>|]", "_");
         String mode  = (airSea != null ? airSea : "AIR").toUpperCase();
         String base  = voucherNumber + " " + party + " " + mode;
         String folderName = "INV " + base;
@@ -354,11 +382,18 @@ public class TallyInvoiceService {
         Path folderPath = Paths.get(mainFolder, folderName);
         try {
             Files.createDirectories(folderPath);
-            String[] pdfs = {
-                "INV " + base + ".pdf",
-                "PACKAGING LIST INV " + base + ".pdf",
-                "TAX INV " + base + ".pdf"
-            };
+            // Multi-box DLs get a real packing list later via the separate Packing
+            // Details upload step — a blank placeholder here would just be wrong.
+            String[] pdfs = multiBox
+                ? new String[] {
+                    "INV " + base + ".pdf",
+                    "TAX INV " + base + ".pdf"
+                }
+                : new String[] {
+                    "INV " + base + ".pdf",
+                    "PACKAGING LIST INV " + base + ".pdf",
+                    "TAX INV " + base + ".pdf"
+                };
             for (String pdf : pdfs) {
                 Path pdfPath = folderPath.resolve(pdf);
                 if (!Files.exists(pdfPath)) Files.write(pdfPath, blankPdfBytes());
@@ -377,6 +412,14 @@ public class TallyInvoiceService {
         double ex = req.getExchangeRate() > 0 ? req.getExchangeRate() : 1.0;
         String rawCurr = req.getCurrency() != null ? req.getCurrency().strip() : "DOLLAR";
         String curr = resolveCurrency(rawCurr);
+        // Word-based currency masters (Dollar/Pound) store their symbol text with a
+        // trailing space baked in, unlike the compact Rupee/Euro glyphs — confirmed
+        // byte-for-byte against a manually-created Dollar reference voucher
+        // (Sales_26172.txt: "DOLLAR 5155.20", "/DOLLAR  = " with two spaces). Only use
+        // this padded form where curr is concatenated directly against a number in the
+        // compound RATE/AMOUNT strings; the standalone UDF:AATPLRATELINEAB field still
+        // wants the bare word ("DOLLAR"), so `curr` itself stays unpadded.
+        String currAmt = curr.equals(EURO_ENTITY) ? curr : curr + " ";
 
         String party = req.getPartyTally();
         String vn    = req.getVoucherNumber();
@@ -394,6 +437,10 @@ public class TallyInvoiceService {
         String drawback = isSulzer ? "UNDER DRAWBACK SR.NO.8413" : "UNDER DRAWBACK SR.NO.848199B";
         String hsnSel   = isSulzer ? "Yes" : "";
 
+        // The buyer name rides in PROFINVBUYNAMESTO at index 8018. It was dropped when Tally moved to
+        // 7.1, because its old slot 8004 had been taken over by an unrelated flag, and was never put
+        // back - so the name reached Tally in BASICBUYERNAME, which the export print does not read,
+        // and the field simply stayed blank. 8018 is confirmed against vouchers in the live company.
         String buyerName = nvl(req.getBuyerName());
         String buyerAddr = nvl(req.getBuyerAddress());
         String basicBuyerName = !buyerName.isEmpty() ? buyerName : party;
@@ -439,19 +486,19 @@ public class TallyInvoiceService {
                         <GSTOVRDNTYPEOFSUPPLY>Goods</GSTOVRDNTYPEOFSUPPLY>
                         <GSTHSNNAME>%s</GSTHSNNAME><GSTHSNDESCRIPTION>%s</GSTHSNDESCRIPTION>
                         <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
-                        <RATE>%s %.2f = ₹ %.2f/NOS</RATE>
-                        <AMOUNT>%s %s @ ₹ %.2f/%s = ₹ %.2f</AMOUNT>
+                        <RATE>%s%.2f = %s %.2f/NOS</RATE>
+                        <AMOUNT>%s%.2f @ %s %.2f/%s = %s %.2f</AMOUNT>
                         <ACTUALQTY>%d NOS</ACTUALQTY><BILLEDQTY>%d NOS</BILLEDQTY>
                         <BATCHALLOCATIONS.LIST>
                          <GODOWNNAME>Main Location</GODOWNNAME><BATCHNAME>Primary Batch</BATCHNAME>
                          <DESTINATIONGODOWNNAME>Main Location</DESTINATIONGODOWNNAME>
-                         <AMOUNT>%s %s @ ₹ %.2f/%s = ₹ %.2f</AMOUNT>
+                         <AMOUNT>%s%.2f @ %s %.2f/%s = %s %.2f</AMOUNT>
                          <ACTUALQTY>%d NOS</ACTUALQTY><BILLEDQTY>%d NOS</BILLEDQTY>
                         </BATCHALLOCATIONS.LIST>
                         <ACCOUNTINGALLOCATIONS.LIST>
                          <LEDGERNAME>%s</LEDGERNAME>
                          <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER>
-                         <AMOUNT>%s %s @ ₹ %.2f/%s = ₹ %.2f</AMOUNT>
+                         <AMOUNT>%s%.2f @ %s %.2f/%s = %s %.2f</AMOUNT>
                         </ACCOUNTINGALLOCATIONS.LIST>
                         <RATEDETAILS.LIST><GSTRATEDUTYHEAD>CGST</GSTRATEDUTYHEAD><GSTRATEVALUATIONTYPE>Based on Value</GSTRATEVALUATIONTYPE></RATEDETAILS.LIST>
                         <RATEDETAILS.LIST><GSTRATEDUTYHEAD>SGST/UTGST</GSTRATEDUTYHEAD><GSTRATEVALUATIONTYPE>Based on Value</GSTRATEVALUATIONTYPE></RATEDETAILS.LIST>
@@ -483,17 +530,18 @@ public class TallyInvoiceService {
                        </ALLINVENTORYENTRIES.LIST>
                     """,
                     escXml(p.getPartNo()), salesLedger, pHsnCode, pHsnDesc,
-                    curr, ratePc, ratePcInr,
-                    curr, f, ex, curr, inr, qty, qty,
-                    curr, f, ex, curr, inr, qty, qty,
+                    currAmt, ratePc, RS, ratePcInr,
+                    currAmt, f, RS, ex, currAmt, RS, inr, qty, qty,
+                    currAmt, f, RS, ex, currAmt, RS, inr, qty, qty,
                     salesLedger,
-                    curr, f, ex, curr, inr,
+                    currAmt, f, RS, ex, currAmt, RS, inr,
                     pHsnSel, pHsnDesc, pDrawback, pHsnCode,
                     poNo, poSrNo, poSrNo, ratePc));
         }
 
         String partyCountry = nvl(req.getPartyCountry());
         return String.format("""
+                <?xml version="1.0" encoding="UTF-8"?>
                 <ENVELOPE>
                  <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
                  <BODY><IMPORTDATA>
@@ -540,10 +588,10 @@ public class TallyInvoiceService {
                     <LEDGERENTRIES.LIST>
                      <LEDGERNAME>%s</LEDGERNAME>
                      <ISPARTYLEDGER>Yes</ISPARTYLEDGER><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
-                     <AMOUNT>-%s %.2f @ ₹ %.2f/%s = -₹ %.2f</AMOUNT>
+                     <AMOUNT>-%s%.2f @ %s %.2f/%s = -%s %.2f</AMOUNT>
                      <BILLALLOCATIONS.LIST>
                       <NAME>%s</NAME><BILLTYPE>New Ref</BILLTYPE>
-                      <AMOUNT>-%s %.2f @ ₹ %.2f/%s = -₹ %.2f</AMOUNT>
+                      <AMOUNT>-%s%.2f @ %s %.2f/%s = -%s %.2f</AMOUNT>
                      </BILLALLOCATIONS.LIST>
                     </LEDGERENTRIES.LIST>
                     <UDF:AATPLRATELINE.LIST DESC="`AATPLRate Line`" ISLIST="YES" TYPE="Number" INDEX="9000">
@@ -559,6 +607,9 @@ public class TallyInvoiceService {
                      <UDF:PROFINVCONGNAMESTO DESC="`PROFINVCONGNAMESTO`">%s</UDF:PROFINVCONGNAMESTO>
                     </UDF:PROFINVCONGNAMESTO.LIST>
                 %s
+                    <UDF:PROFINVBUYNAMESTO.LIST DESC="`PROFINVBUYNAMESTO`" ISLIST="YES" TYPE="String" INDEX="8018">
+                     <UDF:PROFINVBUYNAMESTO DESC="`PROFINVBUYNAMESTO`">%s</UDF:PROFINVBUYNAMESTO>
+                    </UDF:PROFINVBUYNAMESTO.LIST>
                     <UDF:PROFINVBUYADDSTO.LIST DESC="`PROFINVBUYAddSTO`" ISLIST="YES" TYPE="String" INDEX="8019">
                      <UDF:PROFINVBUYADDSTO DESC="`PROFINVBUYAddSTO`">%s</UDF:PROFINVBUYADDSTO>
                     </UDF:PROFINVBUYADDSTO.LIST>
@@ -608,10 +659,11 @@ public class TallyInvoiceService {
                 escXml(basicBuyerName), vn, escXml(mailingName), escXml(consigneeMname),
                 nvl(req.getCountryDest()), partyCountry,
                 invXml,
-                party, curr, tf, ex, curr, ti, vn, curr, tf, ex, curr, ti,
+                party, currAmt, tf, RS, ex, currAmt, RS, ti, vn, currAmt, tf, RS, ex, currAmt, RS, ti,
                 ex, curr,
                 escXml(nvl(req.getTerms())),
                 escXml(consigneeMname), consigneeAddrBlock,
+                escXml(buyerName),
                 escXml(!buyerAddr.isEmpty() ? buyerAddr : String.join("; ", addrLines)),
                 mode,
                 nvl(req.getPortLoading()), nvl(req.getPortDischarge()),
@@ -624,8 +676,16 @@ public class TallyInvoiceService {
 
     // ── Helpers ──────────────────────────────────────────────────────────
     private String resolveCurrency(String c) {
-        if (c.equals("€") || c.equals("€") || c.equalsIgnoreCase("EUR") || c.equalsIgnoreCase("EURO"))
-            return "&#8364;";
+        // Tally's currency masters here are configured inconsistently: Dollar/Pound use
+        // plain text ("DOLLAR"/"POUND"), but Euro's master uses the actual "€" symbol —
+        // matching whatever's actually in each currency master is required for Tally's
+        // amount-string parser to resolve the ledger, or it silently drops the tag.
+        // Confirmed byte-for-byte against a manually-created DOLLAR reference voucher
+        // (Sales_26172.txt): the master's symbol text itself carries a trailing space
+        // ("DOLLAR 5155.20", "/DOLLAR  = "  <- two spaces, one from the symbol + one
+        // from the template's own " = "), unlike Rupee/Euro whose symbols are compact
+        // glyphs with no built-in trailing space.
+        if (c.equals(ES) || c.equalsIgnoreCase("EUR") || c.equalsIgnoreCase("EURO")) return EURO_ENTITY;
         if (c.equalsIgnoreCase("POUND") || c.equalsIgnoreCase("GBP")) return "POUND";
         return "DOLLAR";
     }
@@ -654,10 +714,43 @@ public class TallyInvoiceService {
         return sb.toString();
     }
 
+    /**
+     * Escapes text for the XML sent to Tally. Letters outside plain ASCII (á, é, ü…) go as numeric
+     * references such as &#225;: Tally reads the request bytes in the Windows codepage whatever the
+     * declared charset, so a raw UTF-8 "á" arrives as "Ã¡". A reference is plain ASCII and Tally's
+     * XML parser turns it back into the right letter (the same trick as EURO_ENTITY).
+     */
     private static String escXml(String s) {
         if (s == null) return "";
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        String esc = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                 .replace("\"", "&quot;").replace("'", "&apos;");
+        StringBuilder sb = new StringBuilder(esc.length());
+        esc.codePoints().forEach(cp -> {
+            if (cp < 128) sb.append((char) cp);
+            else sb.append("&#").append(cp).append(';');
+        });
+        return sb.toString();
+    }
+
+    /**
+     * Tally's reply text. Tally labels its replies "charset=utf-8" but, when it answers with the
+     * header "Unicode: No", the bytes are really in the Windows codepage, so "á" arrives as the single
+     * byte 0xE1. Read as UTF-8 that byte is invalid and became "\uFFFD", which then got saved in the
+     * address cache and printed on invoices as "ï¿½".
+     */
+    static String tallyText(HttpResponse<byte[]> resp) {
+        byte[] bytes = resp.body() == null ? new byte[0] : resp.body();
+        boolean ansi = resp.headers().firstValue("Unicode").map(v -> v.trim().equalsIgnoreCase("no")).orElse(false);
+        if (!ansi) {
+            try {
+                return StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                        .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+            } catch (java.nio.charset.CharacterCodingException e) {
+                // Not UTF-8 after all; fall through to the Windows codepage.
+            }
+        }
+        return new String(bytes, java.nio.charset.Charset.forName("windows-1252"));
     }
 
     private static String nvl(String s) { return s == null ? "" : s.strip(); }

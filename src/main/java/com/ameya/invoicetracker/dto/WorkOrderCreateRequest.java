@@ -12,4 +12,6 @@ public class WorkOrderCreateRequest {
     private String invoiceType;
     @NotNull(message = "Dispatch date is required")
     private LocalDate woDate;
+    /** Optional note from the DL creator, shown to everyone on the DL. */
+    private String note;
 }

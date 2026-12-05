@@ -143,6 +143,11 @@ public class TallyInvoiceController {
             return ResponseEntity.badRequest()
                     .body(ApiResponse.error("No parts in request"));
         }
+        // A repeated invoice number is worth saying out loud, but it is not always a mistake: a
+        // voucher deleted in Tally leaves its number free to use again. So this warns and sends.
+        String clash = invoiceNumberClash(req.getVoucherNumber(), req.getWorkOrderId());
+        if (clash != null) log.info("Sending invoice {} though {}", req.getVoucherNumber(), clash);
+
         String tallyResponse = tallyService.sendToTally(req);
         String status;
         if (tallyResponse.contains("<CREATED>1</CREATED>")) status = "CREATED";
@@ -169,6 +174,7 @@ public class TallyInvoiceController {
 
         Map<String, String> result = new HashMap<>();
         result.put("status", status);
+        if (clash != null) result.put("warning", clash);
         result.put("tallyResponse", tallyResponse.length() > 1000
                 ? tallyResponse.substring(0, 1000) : tallyResponse);
         return ResponseEntity.ok(ApiResponse.ok(result));
@@ -188,8 +194,13 @@ public class TallyInvoiceController {
             return ResponseEntity.badRequest()
                     .body(ApiResponse.error("Main invoice folder path not configured"));
         }
+        boolean multiBox = req.getWorkOrderId() != null && workOrderRepository.findById(req.getWorkOrderId())
+                .map(wo -> "MORE_THAN_ONE_BOX".equals(wo.getPackingType()))
+                .orElse(false);
+        String folderParty = customData.folderPartyName(req.getPartyTally());
         String result = tallyService.createFolders(
-                req.getVoucherNumber(), req.getPartyTally(), req.getAirSea(), folder);
+                req.getVoucherNumber(), folderParty != null ? folderParty : req.getPartyTally(),
+                req.getAirSea(), folder, multiBox, folderParty != null);
 
         Map<String, String> resp = new HashMap<>();
         if (result.startsWith("OK:")) {
@@ -230,6 +241,7 @@ public class TallyInvoiceController {
     public ResponseEntity<ApiResponse<String>> saveParty(@RequestBody TallyCreateRequest req) {
         try {
             customData.savePartyDetails(
+                    customerNameOf(req.getWorkOrderId()),
                     req.getPartyTally(),
                     req.getCurrency(),
                     req.getPartyCountry(),
@@ -258,7 +270,9 @@ public class TallyInvoiceController {
         try {
             @SuppressWarnings("unchecked")
             List<String> addressLines = (List<String>) body.getOrDefault("addressLines", List.of());
+            Long woId = body.get("workOrderId") instanceof Number n ? n.longValue() : null;
             customData.createParty(
+                    customerNameOf(woId),
                     (String) body.get("partyName"),
                     (String) body.get("currency"),
                     (String) body.get("country"),
@@ -268,6 +282,16 @@ public class TallyInvoiceController {
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
         }
+    }
+
+    /**
+     * The DL's own customer name, which is what a saved party is keyed by so the next DL
+     * for the same customer resolves straight away. Null when the DL can't be resolved —
+     * the party then falls back to being keyed by its Tally name.
+     */
+    private String customerNameOf(Long workOrderId) {
+        if (workOrderId == null) return null;
+        return workOrderRepository.findById(workOrderId).map(WorkOrder::getCustomerName).orElse(null);
     }
 
     /**
@@ -328,5 +352,18 @@ public class TallyInvoiceController {
         String m = shipmentMode.toUpperCase();
         if (m.contains("SEA") || m.contains("OCEAN") || m.contains("FCL") || m.contains("LCL")) return "SEA";
         return "AIR";
+    }
+
+    /** The dispatch already using this invoice number, if any, as a message fit to show. */
+    private String invoiceNumberClash(String invoiceNumber, Long workOrderId) {
+        if (invoiceNumber == null || invoiceNumber.isBlank()) return null;
+        String wanted = invoiceNumber.trim();
+        for (com.ameya.invoicetracker.entity.WorkOrder other
+                : workOrderRepository.findByInvoiceNumberIgnoreCase(wanted)) {
+            if (workOrderId != null && workOrderId.equals(other.getId())) continue;
+            return "Invoice number " + wanted + " is already used by " + other.getWoNumber()
+                 + " (" + other.getCustomerName() + ")";
+        }
+        return null;
     }
 }

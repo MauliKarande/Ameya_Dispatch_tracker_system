@@ -37,6 +37,10 @@ public class WorkOrderDetailDTO {
     // Invoice
     private String invoiceStatus;
     private String invoiceNumber;
+    private boolean invoiceCancelled;
+    private java.time.LocalDateTime invoiceCancelledAt;
+    private String invoiceCancelledBy;
+    private String invoiceCancelReason;
     private java.time.LocalDate invoiceDate;
     private LocalDateTime invoiceUpdatedAt;
     private String invoiceUpdatedBy;
@@ -54,7 +58,12 @@ public class WorkOrderDetailDTO {
     private LocalDateTime collectionUpdatedAt;
     private String collectionUpdatedBy;
 
+    // Invoice mail to the customer (see WorkOrderSummaryDTO)
+    private String mailStatus;
+    private String mailDetail;
+
     // Note GM → Invoice Creator
+    private String creationNote;
     private String noteForInvoice;
     private LocalDateTime noteUpdatedAt;
     private String noteUpdatedBy;
@@ -73,5 +82,7 @@ public class WorkOrderDetailDTO {
     private List<FileDTO> excelFiles;
     private List<FileDTO> pdfFiles;
     private List<FileDTO> packingFiles;
+    /** PO-wise split invoices generated from the uploaded invoice. */
+    private List<FileDTO> splitFiles;
     private List<ActivityLogDTO> activityLogs;
 }

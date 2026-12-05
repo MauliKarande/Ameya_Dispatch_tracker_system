@@ -13,6 +13,10 @@ import java.util.Optional;
 @Repository
 public interface WorkOrderRepository extends JpaRepository<WorkOrder, Long> {
 
+    /** Every dispatch already carrying this invoice number, so the same one is never issued twice. */
+    List<WorkOrder> findByInvoiceNumberIgnoreCase(String invoiceNumber);
+
+
     Optional<WorkOrder> findByWoNumber(String woNumber);
 
     boolean existsByWoNumber(String woNumber);
@@ -36,6 +40,13 @@ public interface WorkOrderRepository extends JpaRepository<WorkOrder, Long> {
     // Filter by date range
     @Query("SELECT w FROM WorkOrder w WHERE w.woDate BETWEEN :startDate AND :endDate ORDER BY w.createdAt DESC")
     List<WorkOrder> findByDateRange(@Param("startDate") LocalDate startDate, @Param("endDate") LocalDate endDate);
+
+    // Invoice mail queue: every DL whose invoice is done, newest invoice first.
+    @Query("SELECT w FROM WorkOrder w WHERE w.invoiceDate BETWEEN :startDate AND :endDate " +
+           "AND w.invoiceStatus = 'DONE' AND (w.invoiceCancelled IS NULL OR w.invoiceCancelled = false) " +
+           "ORDER BY w.invoiceDate DESC, w.invoiceNumber DESC")
+    List<WorkOrder> findInvoicedBetween(@Param("startDate") LocalDate startDate,
+                                        @Param("endDate") LocalDate endDate);
 
     // Export Dispatch Data: completed, non-domestic invoices in an invoice-date range.
     // ROAD / HAND DELIVERY shipments are domestic by definition — this also catches

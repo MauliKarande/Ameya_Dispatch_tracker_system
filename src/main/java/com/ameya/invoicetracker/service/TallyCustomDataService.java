@@ -36,18 +36,28 @@ public class TallyCustomDataService {
         PARTY_MAP.put("crene slovenija",   new String[]{"ARMATURE D.O.O (SLOVENIJA)","EUR","SLOVENIA"});
         PARTY_MAP.put("armature d.o.o",    new String[]{"ARMATURE D.O.O (SLOVENIJA)","EUR","SLOVENIA"});
         PARTY_MAP.put("armature",          new String[]{"ARMATURE D.O.O (SLOVENIJA)","EUR","SLOVENIA"});
-        PARTY_MAP.put("flowserve do brasil ltda sao caetano do sul", new String[]{"Flowserve do Brasil LTD","DOLLAR","BRAZIL"});
-        PARTY_MAP.put("flowserve do brasil ltda sao", new String[]{"Flowserve do Brasil LTD","DOLLAR","BRAZIL"});
-        PARTY_MAP.put("flowserve do brasil ltd",       new String[]{"Flowserve do Brasil LTD","DOLLAR","BRAZIL"});
-        PARTY_MAP.put("flowserve brasil",  new String[]{"Flowserve do Brasil LTD","DOLLAR","BRAZIL"});
+        // Rio de Janeiro is a different Flowserve Brasil ledger from Sao Caetano, and its keys must
+        // come first: the substring pass below returns on its first hit, and the shorter
+        // "flowserve do brasil ltd" is a substring of "...ltda rio de janeiro", so it would win.
+        PARTY_MAP.put("flowserve do brasil ltda rio de janeiro", new String[]{"FLOWSERVE DO BRASIL LTDA (TAX ID 33.273.681/0001-10)","DOLLAR","BRAZIL"});
+        PARTY_MAP.put("flowserve do brasil ltda rio", new String[]{"FLOWSERVE DO BRASIL LTDA (TAX ID 33.273.681/0001-10)","DOLLAR","BRAZIL"});
+        PARTY_MAP.put("flowserve do brasil rio", new String[]{"FLOWSERVE DO BRASIL LTDA (TAX ID 33.273.681/0001-10)","DOLLAR","BRAZIL"});
+        PARTY_MAP.put("flowserve rio de janeiro", new String[]{"FLOWSERVE DO BRASIL LTDA (TAX ID 33.273.681/0001-10)","DOLLAR","BRAZIL"});
+        PARTY_MAP.put("flowserve do brasil ltda (tax id 33.273.681/0001-10)", new String[]{"FLOWSERVE DO BRASIL LTDA (TAX ID 33.273.681/0001-10)","DOLLAR","BRAZIL"});
+        PARTY_MAP.put("flowserve do brasil ltda sao caetano do sul", new String[]{"FLOWSERVE DO BRASIL LTD","DOLLAR","BRAZIL"});
+        PARTY_MAP.put("flowserve do brasil ltda sao", new String[]{"FLOWSERVE DO BRASIL LTD","DOLLAR","BRAZIL"});
+        PARTY_MAP.put("flowserve do brasil ltd",       new String[]{"FLOWSERVE DO BRASIL LTD","DOLLAR","BRAZIL"});
+        PARTY_MAP.put("flowserve brasil",  new String[]{"FLOWSERVE DO BRASIL LTD","DOLLAR","BRAZIL"});
         PARTY_MAP.put("sulzer leeds pmc",  new String[]{"SULZER LEEDS PMC - UK","POUND","UNITED KINGDOM"});
         PARTY_MAP.put("sulzer leeds",      new String[]{"SULZER LEEDS PMC - UK","POUND","UNITED KINGDOM"});
         PARTY_MAP.put("sulzer pumps (canada) inc", new String[]{"SULZER PUMPS (CANADA) INC","DOLLAR","CANADA"});
         PARTY_MAP.put("sulzer canada",     new String[]{"SULZER PUMPS (CANADA) INC","DOLLAR","CANADA"});
         PARTY_MAP.put("flowserve singapore", new String[]{"FLOWSERVE PTE LTD. - Singapore","DOLLAR","SINGAPORE"});
         PARTY_MAP.put("flowserve pte ltd", new String[]{"FLOWSERVE PTE LTD. - Singapore","DOLLAR","SINGAPORE"});
-        PARTY_MAP.put("sulzer pumps (us) inc", new String[]{"SULZER PUMPS (US) INC","DOLLAR","UNITED STATES"});
-        PARTY_MAP.put("sulzer us",         new String[]{"SULZER PUMPS (US) INC","DOLLAR","UNITED STATES"});
+        // DL still says "SULZER PUMPS (US) INC"; the Tally ledger is SULZER PUMP SERVICES (US) INC.
+        PARTY_MAP.put("sulzer pumps (us) inc", new String[]{"SULZER PUMP SERVICES (US) INC","DOLLAR","UNITED STATES"});
+        PARTY_MAP.put("sulzer pump services (us) inc", new String[]{"SULZER PUMP SERVICES (US) INC","DOLLAR","UNITED STATES"});
+        PARTY_MAP.put("sulzer us",         new String[]{"SULZER PUMP SERVICES (US) INC","DOLLAR","UNITED STATES"});
         PARTY_MAP.put("fcd springville",   new String[]{"FLOWSERVE CORPORATION (FCD) SPRINGVILLE OPERATION","DOLLAR","UNITED STATES"});
         PARTY_MAP.put("flowserve springville", new String[]{"FLOWSERVE CORPORATION (FCD) SPRINGVILLE OPERATION","DOLLAR","UNITED STATES"});
         PARTY_MAP.put("adams armaturen gmbh", new String[]{"ADAMS ARMATUREN GmbH","DOLLAR","GERMANY"});
@@ -90,6 +100,8 @@ public class TallyCustomDataService {
         e("TRILLIUM FLOW TECHNOLOGIES UK","SEA","CIF - LONDON","JNPT - MUMBAI","FELIXSTOWE / LONDON GATEWAY","UNITED KINGDOM","UNITED KINGDOM","","");
         e("SULZER PUMPS (US) INC","AIR","EX-WORKS PUNE","MUMBAI","NEW YORK","UNITED STATES","UNITED STATES","","");
         e("SULZER PUMPS (US) INC","SEA","EX-WORKS PUNE","JNPT-MUMBAI","NEW YORK","UNITED STATES","UNITED STATES","","");
+        e("SULZER PUMP SERVICES (US) INC","AIR","EX-WORKS PUNE","MUMBAI","NEW YORK","UNITED STATES","UNITED STATES","","");
+        e("SULZER PUMP SERVICES (US) INC","SEA","EX-WORKS PUNE","JNPT-MUMBAI","NEW YORK","UNITED STATES","UNITED STATES","","");
         e("ADAMS ARMATUREN GMBH","AIR","EX-WORKS PUNE","MUMBAI","FRANKFURT","GERMANY","GERMANY","","");
         e("ADAMS ARMATUREN GMBH","SEA","CIF HAMBURG","JNPT MUMBAI","HAMBURG","GERMANY","GERMANY","","");
         e("SULZER LEEDS PMC - UK","AIR","EX-WORKS PUNE","MUMBAI","MANCHESTER","UNITED KINGDOM","UNITED KINGDOM","","");
@@ -117,6 +129,20 @@ public class TallyCustomDataService {
         e("ARMATURE D.O.O (SLOVENIJA)","AIR","EX-WORKS PUNE","MUMBAI","LJUBLJANA","SLOVENIA","SLOVENIA","","");
         e("ARMATURE D.O.O (SLOVENIJA)","SEA","EX-WORKS PUNE","JNPT-MUMBAI","LJUBLJANA","SLOVENIA","SLOVENIA","","");
     }
+    // Folder / blank-PDF name to use instead of the Tally ledger name. The two Flowserve Brasil
+    // ledgers are told apart in the archive by city, and the Rio ledger name carries a "/" that
+    // would otherwise be mangled into "_" in the folder name.
+    private static final Map<String, String> FOLDER_NAME_MAP = new HashMap<>();
+    static {
+        FOLDER_NAME_MAP.put("FLOWSERVE DO BRASIL LTDA (TAX ID 33.273.681/0001-10)", "Flowserve do Brasil LTDA Rio de Janeiro");
+        FOLDER_NAME_MAP.put("FLOWSERVE DO BRASIL LTD", "Flowserve do Brasil LTDA Sao Caetano do Sul");
+    }
+
+    /** Party name to use in the invoice folder and blank-PDF names, or null to use the Tally name. */
+    public String folderPartyName(String tallyName) {
+        return tallyName == null ? null : FOLDER_NAME_MAP.get(tallyName.strip().toUpperCase());
+    }
+
     private static void e(String p, String md, String terms, String pl, String pd,
                           String fin, String ctr, String bn, String ba) {
         Map<String, String> m = new LinkedHashMap<>();
@@ -173,7 +199,8 @@ public class TallyCustomDataService {
                 if (normalise(entry.getKey()).contains(normalise(customerName))
                         || normalise(customerName).contains(normalise(entry.getKey()))) {
                     JsonNode v = entry.getValue();
-                    return new String[]{ v.path("tally_name").asText(""), v.path("currency").asText("DOLLAR"), "" };
+                    return new String[]{ v.path("tally_name").asText(""), v.path("currency").asText("DOLLAR"),
+                                         v.path("country").asText("") };
                 }
             }
         }
@@ -189,7 +216,15 @@ public class TallyCustomDataService {
         JsonNode expNode = root.path("export_details").path(keyUpper);
         if (!expNode.isMissingNode()) return jsonToMap(expNode);
 
-        // 2. JSON fuzzy match
+        // 2. Hardcoded EXPORT_MAP exact match.
+        // Every exact match is tried before any fuzzy one: one ledger name can be a substring of
+        // another ("FLOWSERVE DO BRASIL LTD" inside "FLOWSERVE DO BRASIL LTDA (TAX ID ...)"), and a
+        // fuzzy hit on the shorter name would otherwise beat the longer name's own exact entry and
+        // put the wrong port of discharge on the invoice.
+        Map<String, String> hard = EXPORT_MAP.get(keyUpper);
+        if (hard != null) return new LinkedHashMap<>(hard);
+
+        // 3. JSON fuzzy match
         JsonNode expRoot = root.path("export_details");
         if (!expRoot.isMissingNode()) {
             Iterator<Map.Entry<String, JsonNode>> it = expRoot.fields();
@@ -203,10 +238,6 @@ public class TallyCustomDataService {
                 }
             }
         }
-
-        // 3. Hardcoded EXPORT_MAP exact match
-        Map<String, String> hard = EXPORT_MAP.get(keyUpper);
-        if (hard != null) return new LinkedHashMap<>(hard);
 
         // 4. Hardcoded EXPORT_MAP fuzzy match
         for (Map.Entry<String, Map<String, String>> entry : EXPORT_MAP.entrySet()) {
@@ -319,7 +350,7 @@ public class TallyCustomDataService {
      * Saves/updates party export details and address into ameya_custom_data.json.
      * Creates entries under export_details (PARTY|MODE key) and addresses sections.
      */
-    public void savePartyDetails(String partyName, String currency, String country,
+    public void savePartyDetails(String customerName, String partyName, String currency, String country,
                                   String airSea, String terms, String portLoading,
                                   String portDischarge, String finalDest, String countryDest,
                                   String buyerName, String buyerAddress) {
@@ -350,7 +381,7 @@ public class TallyCustomDataService {
             partyEntry.put("tally_name", partyName);
             partyEntry.put("currency",   currency != null ? currency : "DOLLAR");
             partyEntry.put("country",    country  != null ? country  : "");
-            partiesRoot.set(partyName.toLowerCase(), partyEntry);
+            partiesRoot.set(partyLookupKey(partiesRoot, customerName, partyName), partyEntry);
 
             mapper.writerWithDefaultPrettyPrinter().writeValue(f, root);
             this.root = root;
@@ -367,7 +398,7 @@ public class TallyCustomDataService {
      * (mailing name + address lines — what goes into the Tally XML ADDRESS.LIST).
      * Export details (terms/ports per AIR/SEA) are saved separately via savePartyDetails.
      */
-    public void createParty(String partyName, String currency, String country,
+    public void createParty(String customerName, String partyName, String currency, String country,
                             String mailingName, List<String> addressLines) {
         if (partyName == null || partyName.isBlank())
             throw new IllegalArgumentException("Party name is required");
@@ -382,7 +413,7 @@ public class TallyCustomDataService {
             partyEntry.put("tally_name", partyName);
             partyEntry.put("currency",   currency != null && !currency.isBlank() ? currency : "DOLLAR");
             partyEntry.put("country",    country  != null ? country  : "");
-            partiesRoot.set(partyName.toLowerCase(), partyEntry);
+            partiesRoot.set(partyLookupKey(partiesRoot, customerName, partyName), partyEntry);
 
             if (!root.has("addresses") || !root.get("addresses").isObject())
                 root.set("addresses", mapper.createObjectNode());
@@ -418,6 +449,35 @@ public class TallyCustomDataService {
         } catch (Exception e) {
             log.warn("Could not save last_voucher_no: {}", e.getMessage());
         }
+    }
+
+    /**
+     * Decides which key a saved party goes under, and clears out any older entries for the
+     * same DL customer first.
+     *
+     * The entry is keyed by the DL's own customer name — that is what matchParty() is given
+     * when the next DL for this customer arrives, so keying by it makes the lookup direct
+     * instead of relying on the customer name and the Tally name happening to overlap.
+     * Any existing entry that would already resolve for this customer is removed, so editing
+     * a party updates it in place rather than leaving a stale duplicate behind.
+     */
+    private String partyLookupKey(ObjectNode partiesRoot, String customerName, String partyName) {
+        String key = (customerName != null && !customerName.isBlank() ? customerName : partyName)
+                .toLowerCase().strip();
+
+        String normKey = normalise(key);
+        if (!normKey.isEmpty()) {
+            List<String> stale = new ArrayList<>();
+            Iterator<String> names = partiesRoot.fieldNames();
+            while (names.hasNext()) {
+                String existing = names.next();
+                String normExisting = normalise(existing);
+                if (normExisting.isEmpty()) continue;
+                if (normExisting.contains(normKey) || normKey.contains(normExisting)) stale.add(existing);
+            }
+            stale.forEach(partiesRoot::remove);
+        }
+        return key;
     }
 
     private static String normalise(String s) {

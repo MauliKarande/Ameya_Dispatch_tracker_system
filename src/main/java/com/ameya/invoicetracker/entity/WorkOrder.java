@@ -87,6 +87,14 @@ public class WorkOrder {
     private StepStatus invoiceStatus = StepStatus.PENDING;
 
     @Column(length = 100) private String invoiceNumber;
+
+    /** The invoice was cancelled after it was made. The DL and its records stay as they are. */
+    @Column(name = "invoice_cancelled") private Boolean invoiceCancelled;
+    @Column private java.time.LocalDateTime invoiceCancelledAt;
+    @Column(length = 100) private String invoiceCancelledBy;
+    @Column(length = 500) private String invoiceCancelReason;
+
+    public boolean isInvoiceCancelledFlag() { return Boolean.TRUE.equals(invoiceCancelled); }
     @Column private java.time.LocalDate invoiceDate;
     @Column private LocalDateTime invoiceUpdatedAt;
     @Column(length = 100) private String invoiceUpdatedBy;
@@ -120,6 +128,10 @@ public class WorkOrder {
 
     @Column private LocalDateTime collectionUpdatedAt;
     @Column(length = 100) private String collectionUpdatedBy;
+
+    /** Optional note written when the DL is created; shown to everyone who opens it. */
+    @Column(columnDefinition = "TEXT")
+    private String creationNote;
 
     // Note from GM → Invoice Creator
     @Column(columnDefinition = "TEXT")

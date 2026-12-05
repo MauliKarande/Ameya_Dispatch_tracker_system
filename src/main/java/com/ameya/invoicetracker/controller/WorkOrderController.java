@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/workorders")
@@ -156,6 +157,73 @@ public class WorkOrderController {
             @AuthenticationPrincipal UserDetails ud) {
         return ResponseEntity.ok(ApiResponse.ok("Invoice reverted",
             workOrderService.revertInvoiceStatus(id, ud.getUsername())));
+    }
+
+    /** Dry-run of the upload checklist — nothing is saved. */
+    @PostMapping("/{id}/invoice/check")
+    @PreAuthorize("hasRole('INVOICE_CREATOR')")
+    public ResponseEntity<ApiResponse<InvoiceCheckDTO>> checkInvoicePdf(
+            @PathVariable Long id,
+            @RequestParam("file") MultipartFile file) {
+        return ResponseEntity.ok(ApiResponse.ok("Invoice checked",
+            workOrderService.checkInvoicePdf(id, file)));
+    }
+
+    /** The checklist recorded for this DL's most recent invoice upload. */
+    @GetMapping("/{id}/invoice/check")
+    public ResponseEntity<ApiResponse<InvoiceCheckDTO>> getInvoiceCheck(@PathVariable Long id) {
+        return ResponseEntity.ok(ApiResponse.ok(workOrderService.getLatestInvoiceCheck(id)));
+    }
+
+    /** Runs the checklist against the invoice PDF already stored for this DL. */
+    @PostMapping("/{id}/invoice/check/run")
+    @PreAuthorize("hasAnyRole('INVOICE_CREATOR','GENERAL_MANAGER')")
+    public ResponseEntity<ApiResponse<InvoiceCheckDTO>> runInvoiceCheck(@PathVariable Long id) {
+        return ResponseEntity.ok(ApiResponse.ok("Invoice checked",
+            workOrderService.runInvoiceCheck(id)));
+    }
+
+    /** Whether an invoice number is already held by another dispatch. */
+    @GetMapping("/invoice-number/in-use")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> invoiceNumberInUse(
+            @RequestParam String number,
+            @RequestParam(required = false) Long excludeId) {
+        return ResponseEntity.ok(ApiResponse.ok(workOrderService.invoiceNumberInUse(number, excludeId)));
+    }
+
+    /** What splitting this DL's invoice PO-wise would produce. Nothing is written. */
+    @GetMapping("/{id}/invoice/split/preview")
+    @PreAuthorize("hasAnyRole('INVOICE_CREATOR','GENERAL_MANAGER','ACCOUNTANT')")
+    public ResponseEntity<ApiResponse<InvoiceSplitDTO>> previewInvoiceSplit(@PathVariable Long id) {
+        return ResponseEntity.ok(ApiResponse.ok(workOrderService.previewInvoiceSplit(id)));
+    }
+
+    /** Generates one invoice per purchase order and attaches them to this DL. */
+    @PostMapping("/{id}/invoice/split")
+    @PreAuthorize("hasAnyRole('INVOICE_CREATOR','GENERAL_MANAGER','ACCOUNTANT')")
+    public ResponseEntity<ApiResponse<InvoiceSplitDTO>> generateInvoiceSplit(
+            @PathVariable Long id,
+            @RequestParam(name = "regenerate", defaultValue = "false") boolean regenerate,
+            @AuthenticationPrincipal UserDetails ud) {
+        InvoiceSplitDTO result = workOrderService.generateInvoiceSplit(id, ud.getUsername(), regenerate);
+        return ResponseEntity.ok(ApiResponse.ok(
+            result.getParts().size() + " split invoices generated", result));
+    }
+
+    /** Removes the generated splits. The uploaded invoice is left untouched. */
+    @DeleteMapping("/{id}/invoice/split")
+    @PreAuthorize("hasAnyRole('INVOICE_CREATOR','GENERAL_MANAGER')")
+    public ResponseEntity<ApiResponse<Void>> deleteInvoiceSplit(
+            @PathVariable Long id, @AuthenticationPrincipal UserDetails ud) {
+        int removed = workOrderService.deleteInvoiceSplit(id, ud.getUsername());
+        return ResponseEntity.ok(ApiResponse.ok(removed + " split invoices removed", null));
+    }
+
+    /** What changed in an Excel version compared with the version before it. */
+    @GetMapping("/{id}/revisions/{version}/changes")
+    public ResponseEntity<ApiResponse<RevisionDiffDTO>> getRevisionChanges(
+            @PathVariable Long id, @PathVariable int version) {
+        return ResponseEntity.ok(ApiResponse.ok(workOrderService.getRevisionChanges(id, version)));
     }
 
     @PostMapping("/{id}/invoice/pdf")

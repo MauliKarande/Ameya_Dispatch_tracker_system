@@ -45,6 +45,7 @@ public class User {
         INVOICE_CREATOR,   // Invoice work
         SALES_EXECUTIVE,   // Marks Ready For Dispatch as done
         GUEST,             // View only
-        LOGISTIC           // View only (like GUEST) + Export Dispatch Data
+        LOGISTIC,          // View only (like GUEST) + Export Dispatch Data
+        ACCOUNTANT         // View only + emails finished invoices to customers
     }
 }

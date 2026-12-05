@@ -6,11 +6,17 @@ import com.ameya.invoicetracker.exception.*;
 import com.ameya.invoicetracker.repository.*;
 import com.ameya.invoicetracker.controller.NotificationController;
 import com.ameya.invoicetracker.service.DlRemarkService;
+import com.ameya.invoicetracker.service.InvoiceAutoMailService;
+import com.ameya.invoicetracker.service.InvoiceCheckService;
+import com.ameya.invoicetracker.service.InvoiceMailService;
+import com.ameya.invoicetracker.service.InvoiceSplitService;
+import com.ameya.invoicetracker.service.RevisionDiffService;
 import com.ameya.invoicetracker.service.SupplyService;
 import com.ameya.invoicetracker.service.WorkOrderService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -31,6 +37,13 @@ public class WorkOrderServiceImpl implements WorkOrderService {
     private final UserRepository userRepository;
     private final SupplyEntryRepository supplyEntryRepository;
     private final DlRemarkRepository dlRemarkRepository;
+    private final InvoiceCheckService invoiceCheckService;
+    private final InvoicePdfDataRepository invoicePdfDataRepository;
+    private final RevisionDiffService revisionDiffService;
+    private final InvoiceSplitService invoiceSplitService;
+    private final InvoiceMailLogRepository invoiceMailLogRepository;
+    private final InvoiceAutoMailRepository invoiceAutoMailRepository;
+    private final ApplicationEventPublisher events;
 
     @Value("${app.upload.excel-dir}") private String excelUploadDir;
     @Value("${app.upload.pdf-dir}")   private String pdfUploadDir;
@@ -46,6 +59,7 @@ public class WorkOrderServiceImpl implements WorkOrderService {
             .shipmentMode(req.getShipmentMode())
             .invoiceType(req.getInvoiceType() != null && !req.getInvoiceType().isBlank() ? req.getInvoiceType() : "Commercial")
             .woDate(req.getWoDate())
+            .creationNote(req.getNote() != null && !req.getNote().isBlank() ? req.getNote().trim() : null)
             .status(WorkOrder.WoStatus.IN_PROGRESS).version(1).revised(false)
             .stockStatus(WorkOrder.StepStatus.PENDING)
             .packagingStatus(WorkOrder.StepStatus.PENDING)
@@ -135,7 +149,7 @@ public class WorkOrderServiceImpl implements WorkOrderService {
         wo.setStatus(WorkOrder.WoStatus.REVISED);
         wo.setRevisionReason(revisionReason);
         wo.setRevisionReasonUpdatedAt(LocalDateTime.now());
-        wo.setStockStatus(WorkOrder.StepStatus.PENDING);
+        WorkOrder.StepStatus stockBefore = wo.getStockStatus();
         wo.setPackagingStatus(WorkOrder.StepStatus.PENDING);
         wo.setInvoiceStatus(WorkOrder.StepStatus.PENDING);
         wo.setReadyForDispatchStatus(WorkOrder.StepStatus.PENDING);
@@ -143,9 +157,21 @@ public class WorkOrderServiceImpl implements WorkOrderService {
         wo.setPackagingDetails(null); wo.setPackingType(null);
         wo.setInvoiceIssue(null);
         saveFile(wo, excelFile, FileStorage.FileType.EXCEL, newVersion, username, user.getFullName(), amountTotal);
+
+        // Only new parts need picking again. A revision that merely drops lines adds no stock
+        // work, so Stock keeps whatever it was before.
+        RevisionDiffDTO diff = revisionDiffService.diffAgainstPrevious(wo.getId(), wo.getCustomerName(), newVersion);
+        boolean keepStock = diff.isComparable() && diff.isRemovalsOnly();
+        wo.setStockStatus(keepStock ? stockBefore : WorkOrder.StepStatus.PENDING);
+
         workOrderRepository.save(wo);
+        String changeNote = diff.isComparable()
+            ? " Changes: " + diff.getAddedCount() + " added, " + diff.getRemovedCount()
+              + " removed, " + diff.getChangedCount() + " edited."
+              + (keepStock ? " Stock left as " + stockBefore + " (removals only)." : "")
+            : "";
         logActivity(wo, username, user.getFullName(),
-            "Revised to v" + newVersion + ". Reason: " + revisionReason, ActivityLog.ActionType.WO_REVISED);
+            "Revised to v" + newVersion + ". Reason: " + revisionReason + changeNote, ActivityLog.ActionType.WO_REVISED);
         WorkOrderDetailDTO revDto = toDetailDTO(wo);
         NotificationController.broadcastWithData("DISPATCH_REVISED", user.getFullName() + " revised " + wo.getWoNumber() + " (" + wo.getCustomerName() + ") to version " + newVersion, revDto);
         return revDto;
@@ -259,6 +285,9 @@ public class WorkOrderServiceImpl implements WorkOrderService {
         WorkOrder wo = findWoOrThrow(id);
         User user = getUser(username);
         boolean isUpdate = wo.getInvoiceNumber() != null;
+        // A repeated invoice number is flagged in the screens, never refused here: a voucher deleted
+        // in Tally frees its number to be used again, and that is a legitimate thing to do.
+        warnIfInvoiceNumberRepeated(req.getInvoiceNumber(), wo);
         wo.setInvoiceNumber(req.getInvoiceNumber());
         wo.setInvoiceDate(req.getInvoiceDate() != null ? req.getInvoiceDate() : java.time.LocalDate.now());
         wo.setInvoiceStatus(WorkOrder.StepStatus.DONE);
@@ -267,6 +296,7 @@ public class WorkOrderServiceImpl implements WorkOrderService {
         if (pdfFile != null && !pdfFile.isEmpty()) {
             int cnt = fileStorageRepository.countByWorkOrderIdAndFileType(wo.getId(), FileStorage.FileType.PDF);
             saveFile(wo, pdfFile, FileStorage.FileType.PDF, cnt + 1, username, user.getFullName(), null);
+            recordInvoiceCheck(wo, pdfFile);
         }
         workOrderRepository.save(wo); updateOverallStatus(wo);
         logActivity(wo, username, user.getFullName(),
@@ -300,8 +330,137 @@ public class WorkOrderServiceImpl implements WorkOrderService {
         User user = getUser(username);
         int cnt = fileStorageRepository.countByWorkOrderIdAndFileType(wo.getId(), FileStorage.FileType.PDF);
         saveFile(wo, pdfFile, FileStorage.FileType.PDF, cnt + 1, username, user.getFullName(), null);
+        recordInvoiceCheck(wo, pdfFile);
         logActivity(wo, username, user.getFullName(), "Invoice PDF uploaded (v" + (cnt+1) + ")", ActivityLog.ActionType.INVOICE_FILE_UPLOADED);
         return toDetailDTO(wo);
+    }
+
+    /**
+     * Records the upload checklist for a just-saved invoice PDF so the DL keeps showing the
+     * outcome. Never allowed to fail the upload — a bad PDF is still a stored PDF.
+     */
+    private void recordInvoiceCheck(WorkOrder wo, MultipartFile pdfFile) {
+        try {
+            Long fileId = fileStorageRepository
+                .findTopByWorkOrderIdAndFileTypeOrderByVersionDesc(wo.getId(), FileStorage.FileType.PDF)
+                .map(FileStorage::getId).orElse(null);
+            invoiceCheckService.checkAndRecord(wo, pdfFile.getBytes(), fileId);
+        } catch (Exception e) {
+            log.warn("Invoice check could not be recorded for WO {}: {}", wo.getId(), e.getMessage());
+        }
+    }
+
+    /**
+     * Runs the upload checklist against an invoice PDF without saving anything, so the
+     * invoice creator sees any mismatch before committing the upload.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public InvoiceCheckDTO checkInvoicePdf(Long id, MultipartFile pdfFile) {
+        WorkOrder wo = findWoOrThrow(id);
+        byte[] bytes;
+        try {
+            bytes = pdfFile != null ? pdfFile.getBytes() : null;
+        } catch (IOException e) {
+            return InvoiceCheckDTO.builder()
+                .applicable(false).note("Could not read the uploaded file").build();
+        }
+        return invoiceCheckService.check(wo, bytes).dto();
+    }
+
+    /**
+     * Runs the checklist against the invoice PDF already stored for this DL and records it.
+     * Lets a DL whose invoice was uploaded before this feature existed be checked without
+     * having to re-upload the file.
+     */
+    @Override
+    public InvoiceCheckDTO runInvoiceCheck(Long id) {
+        WorkOrder wo = findWoOrThrow(id);
+        FileStorage pdf = fileStorageRepository
+            .findTopByWorkOrderIdAndFileTypeOrderByVersionDesc(wo.getId(), FileStorage.FileType.PDF)
+            .orElseThrow(() -> new BadRequestException("No invoice PDF has been uploaded for this DL yet."));
+        try {
+            byte[] bytes = Files.readAllBytes(Paths.get(pdf.getFilePath()));
+            return invoiceCheckService.checkAndRecord(wo, bytes, pdf.getId());
+        } catch (IOException e) {
+            throw new BadRequestException("Could not read the stored invoice PDF: " + e.getMessage());
+        }
+    }
+
+    /** Reports whether an invoice number is already taken, and by which dispatch. */
+    @Override @Transactional(readOnly = true)
+    public Map<String, Object> invoiceNumberInUse(String number, Long excludeId) {
+        Map<String, Object> out = new HashMap<>();
+        out.put("inUse", false);
+        if (number == null || number.isBlank()) return out;
+        String wanted = number.trim();
+        for (WorkOrder other : workOrderRepository.findByInvoiceNumberIgnoreCase(wanted)) {
+            if (excludeId != null && excludeId.equals(other.getId())) continue;
+            out.put("inUse", true);
+            out.put("woNumber", other.getWoNumber());
+            out.put("customerName", other.getCustomerName());
+            out.put("message", "Invoice number " + wanted + " is already used by " + other.getWoNumber()
+                    + " (" + other.getCustomerName() + ")");
+            return out;
+        }
+        return out;
+    }
+
+    // ── PO-wise split invoices ───────────────────────────────────────────
+
+    /** What splitting this DL's invoice would produce — nothing is written. */
+    @Override @Transactional(readOnly = true)
+    public InvoiceSplitDTO previewInvoiceSplit(Long id) {
+        return invoiceSplitService.preview(findWoOrThrow(id));
+    }
+
+    /** Generates one invoice per purchase order and attaches them to the DL. */
+    @Override @Transactional
+    public InvoiceSplitDTO generateInvoiceSplit(Long id, String username, boolean regenerate) {
+        WorkOrder wo = findWoOrThrow(id);
+        User user = getUser(username);
+        InvoiceSplitDTO result = invoiceSplitService.generate(wo, user.getFullName(), regenerate);
+        logActivity(wo, username, user.getFullName(),
+            "Generated " + result.getParts().size() + " PO-wise split invoices from "
+                + result.getInvoiceNumber(), ActivityLog.ActionType.INVOICE_FILE_UPLOADED);
+        return result;
+    }
+
+    /** Removes the generated splits; the uploaded invoice is left alone. */
+    @Override @Transactional
+    public int deleteInvoiceSplit(Long id, String username) {
+        WorkOrder wo = findWoOrThrow(id);
+        User user = getUser(username);
+        int removed = invoiceSplitService.removeSplits(wo, user.getFullName());
+        if (removed > 0)
+            logActivity(wo, username, user.getFullName(),
+                "Deleted " + removed + " PO-wise split invoices", ActivityLog.ActionType.INVOICE_FILE_UPLOADED);
+        return removed;
+    }
+
+    /** What a revision actually changed, compared with the version before it. */
+    @Override
+    @Transactional(readOnly = true)
+    public RevisionDiffDTO getRevisionChanges(Long id, int version) {
+        WorkOrder wo = findWoOrThrow(id);
+        return revisionDiffService.diffAgainstPrevious(wo.getId(), wo.getCustomerName(), version);
+    }
+
+    /** The checklist recorded for this DL's most recent invoice upload, if any. */
+    @Override
+    @Transactional(readOnly = true)
+    public InvoiceCheckDTO getLatestInvoiceCheck(Long id) {
+        return invoicePdfDataRepository.findTopByWorkOrderIdAndResultJsonIsNotNullOrderByIdDesc(id)
+            .map(row -> {
+                try {
+                    return new com.fasterxml.jackson.databind.ObjectMapper()
+                            .readValue(row.getResultJson(), InvoiceCheckDTO.class);
+                } catch (Exception e) {
+                    log.warn("Stored invoice check for WO {} could not be read: {}", id, e.getMessage());
+                    return null;
+                }
+            })
+            .orElse(null);
     }
 
     // ── READY FOR DISPATCH ───────────────────────────────────
@@ -350,6 +509,8 @@ public class WorkOrderServiceImpl implements WorkOrderService {
         logActivity(wo, username, user.getFullName(),
             "Collection " + (toDone ? "marked DONE" : "reverted to PENDING"),
             toDone ? ActivityLog.ActionType.COLLECTION_UPDATED : ActivityLog.ActionType.COLLECTION_REVERTED);
+        // Mails the invoice to the customer once this is committed
+        events.publishEvent(new InvoiceAutoMailService.CollectionChanged(wo.getId(), toDone));
         WorkOrderDetailDTO collDto = toDetailDTO(wo);
         if (toDone) {
             NotificationController.broadcastWithData("COLLECTION_DONE", user.getFullName() + " marked Collection Done for " + wo.getWoNumber() + " (" + wo.getCustomerName() + ")", collDto);
@@ -400,6 +561,18 @@ public class WorkOrderServiceImpl implements WorkOrderService {
         workOrderRepository.delete(wo);
     }
 
+    /** Notes in the log when a dispatch takes an invoice number another one already carries. */
+    private void warnIfInvoiceNumberRepeated(String invoiceNumber, WorkOrder self) {
+        if (invoiceNumber == null || invoiceNumber.isBlank()) return;
+        String wanted = invoiceNumber.trim();
+        for (WorkOrder other : workOrderRepository.findByInvoiceNumberIgnoreCase(wanted)) {
+            if (other.getId().equals(self.getId())) continue;
+            log.warn("Invoice number {} on {} is also held by {} ({})",
+                    wanted, self.getWoNumber(), other.getWoNumber(), other.getCustomerName());
+            return;
+        }
+    }
+
     // ── HELPERS ────────────────────────────────────────────────
     private WorkOrder findWoOrThrow(Long id) {
         return workOrderRepository.findById(id)
@@ -439,7 +612,7 @@ public class WorkOrderServiceImpl implements WorkOrderService {
         try {
             String dir = switch (type) {
                 case EXCEL -> excelUploadDir;
-                case PDF -> pdfUploadDir;
+                case PDF, SPLIT -> pdfUploadDir;   // a split is an invoice, and lives with them
                 case PACKING -> packingUploadDir;
             };
             Files.createDirectories(Paths.get(dir));
@@ -466,11 +639,21 @@ public class WorkOrderServiceImpl implements WorkOrderService {
     // ── MAPPERS ────────────────────────────────────────────────
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("hh:mm a, dd MMM yyyy");
 
+    /** The invoice mail status shown beside the collection; null until there is something to show. */
+    private InvoiceMailService.MailState mailState(WorkOrder wo) {
+        if (wo.getInvoiceStatus() != WorkOrder.StepStatus.DONE) return null;
+        return InvoiceMailService.mailState(wo,
+            invoiceMailLogRepository.findByWorkOrderIdOrderBySentAtDesc(wo.getId()),
+            invoiceAutoMailRepository.findById(wo.getId()).orElse(null));
+    }
+
     private WorkOrderSummaryDTO toSummaryDTO(WorkOrder wo) {
         Optional<FileStorage> excel = fileStorageRepository.findTopActiveByWorkOrderIdAndFileType(wo.getId(), FileStorage.FileType.EXCEL);
         Optional<FileStorage> pdf   = fileStorageRepository.findTopActiveByWorkOrderIdAndFileType(wo.getId(), FileStorage.FileType.PDF);
         Optional<FileStorage> packing = fileStorageRepository.findTopActiveByWorkOrderIdAndFileType(wo.getId(), FileStorage.FileType.PACKING);
+        InvoiceMailService.MailState mail = mailState(wo);
         return WorkOrderSummaryDTO.builder()
+            .mailStatus(mail == null ? null : mail.status()).mailDetail(mail == null ? null : mail.detail())
             .id(wo.getId()).woNumber(wo.getWoNumber()).customerName(wo.getCustomerName())
             .shipmentMode(wo.getShipmentMode()).invoiceType(wo.getInvoiceType())
             .woDate(wo.getWoDate()).status(wo.getStatus().name())
@@ -480,7 +663,10 @@ public class WorkOrderServiceImpl implements WorkOrderService {
             .packingDetailsStatus(wo.getPackingDetailsStatus() != null ? wo.getPackingDetailsStatus().name() : "PENDING")
             .packagingStatus(wo.getPackagingStatus().name())
             .invoiceStatus(wo.getInvoiceStatus().name())
-            .invoiceNumber(wo.getInvoiceNumber()).invoiceDate(wo.getInvoiceDate())            .readyForDispatchStatus(wo.getReadyForDispatchStatus().name())
+            .invoiceNumber(wo.getInvoiceNumber()).invoiceDate(wo.getInvoiceDate())
+            .invoiceCancelled(wo.isInvoiceCancelledFlag()).invoiceCancelledAt(wo.getInvoiceCancelledAt())
+            .invoiceCancelledBy(wo.getInvoiceCancelledBy()).invoiceCancelReason(wo.getInvoiceCancelReason())
+            .readyForDispatchStatus(wo.getReadyForDispatchStatus().name())
             .collectionStatus(wo.getCollectionStatus().name())
             .collectionUpdatedAt(wo.getCollectionUpdatedAt())
             .hasNote(wo.getNoteForInvoice() != null && !wo.getNoteForInvoice().isBlank())
@@ -508,6 +694,10 @@ public class WorkOrderServiceImpl implements WorkOrderService {
         List<FileDTO> packingFiles = fileStorageRepository
             .findActiveByWorkOrderIdAndFileType(wo.getId(), FileStorage.FileType.PACKING)
             .stream().map(this::toFileDTO).collect(Collectors.toList());
+        // PO-wise splits of the invoice, shown under it on the DL
+        List<FileDTO> splitFiles = fileStorageRepository
+            .findSplitsForWorkOrder(wo.getId())
+            .stream().map(this::toFileDTO).collect(Collectors.toList());
         List<ActivityLogDTO> logs = activityLogRepository
             .findByWorkOrderIdOrderByTimestampDesc(wo.getId())
             .stream().map(this::toLogDTO).collect(Collectors.toList());
@@ -523,7 +713,9 @@ public class WorkOrderServiceImpl implements WorkOrderService {
         DlRemarkDTO remarkDTO = remarkOpt.map(r -> DlRemarkDTO.builder()
             .remark(r.getRemark()).updatedAt(r.getUpdatedAt()).updatedBy(r.getUpdatedBy())
             .history(List.of()).build()).orElse(null);
+        InvoiceMailService.MailState mail = mailState(wo);
         return WorkOrderDetailDTO.builder()
+            .mailStatus(mail == null ? null : mail.status()).mailDetail(mail == null ? null : mail.detail())
             .id(wo.getId()).woNumber(wo.getWoNumber()).customerName(wo.getCustomerName())
             .shipmentMode(wo.getShipmentMode()).invoiceType(wo.getInvoiceType())
             .woDate(wo.getWoDate()).status(wo.getStatus().name())
@@ -536,6 +728,8 @@ public class WorkOrderServiceImpl implements WorkOrderService {
             .packingDetailsStatus(wo.getPackingDetailsStatus() != null ? wo.getPackingDetailsStatus().name() : "PENDING")
             .packingDetailsUpdatedAt(wo.getPackingDetailsUpdatedAt()).packingDetailsUpdatedBy(wo.getPackingDetailsUpdatedBy())
             .invoiceStatus(wo.getInvoiceStatus().name()).invoiceNumber(wo.getInvoiceNumber()).invoiceDate(wo.getInvoiceDate())
+            .invoiceCancelled(wo.isInvoiceCancelledFlag()).invoiceCancelledAt(wo.getInvoiceCancelledAt())
+            .invoiceCancelledBy(wo.getInvoiceCancelledBy()).invoiceCancelReason(wo.getInvoiceCancelReason())
             .invoiceUpdatedAt(wo.getInvoiceUpdatedAt()).invoiceUpdatedBy(wo.getInvoiceUpdatedBy())
             .invoiceIssue(wo.getInvoiceIssue()).invoiceIssueUpdatedAt(wo.getInvoiceIssueUpdatedAt())
             .invoiceIssueUpdatedBy(wo.getInvoiceIssueUpdatedBy())
@@ -543,12 +737,14 @@ public class WorkOrderServiceImpl implements WorkOrderService {
             .readyForDispatchUpdatedAt(wo.getReadyForDispatchUpdatedAt()).readyForDispatchUpdatedBy(wo.getReadyForDispatchUpdatedBy())
             .collectionStatus(wo.getCollectionStatus().name())
             .collectionUpdatedAt(wo.getCollectionUpdatedAt()).collectionUpdatedBy(wo.getCollectionUpdatedBy())
+            .creationNote(wo.getCreationNote())
             .noteForInvoice(wo.getNoteForInvoice()).noteUpdatedAt(wo.getNoteUpdatedAt()).noteUpdatedBy(wo.getNoteUpdatedBy())
             .supplyStatus(wo.getSupplyStatus() != null ? wo.getSupplyStatus().name() : "NONE")
             .supplyEntries(supplyEntries)
             .dlRemark(remarkDTO)
             .createdAt(wo.getCreatedAt()).updatedAt(wo.getUpdatedAt()).createdBy(wo.getCreatedBy())
-            .excelFiles(excelFiles).pdfFiles(pdfFiles).packingFiles(packingFiles).activityLogs(logs)
+            .excelFiles(excelFiles).pdfFiles(pdfFiles).packingFiles(packingFiles)
+            .splitFiles(splitFiles).activityLogs(logs)
             .build();
     }
     private FileDTO toFileDTO(FileStorage fs) {
@@ -556,7 +752,9 @@ public class WorkOrderServiceImpl implements WorkOrderService {
             .fileType(fs.getFileType().name()).version(fs.getVersion())
             .uploadedAt(fs.getUploadedAt()).uploadedBy(fs.getUploadedBy())
             .remarks(fs.getRemarks()).downloadUrl("/api/files/download/" + fs.getId())
-            .amountTotal(fs.getAmountTotal()).amountVerified(fs.isAmountVerified()).build();
+            .amountTotal(fs.getAmountTotal()).amountVerified(fs.isAmountVerified())
+            .parentFileId(fs.getParentFileId()).splitSuffix(fs.getSplitSuffix())
+            .splitPoNumber(fs.getSplitPoNumber()).splitAmount(fs.getSplitAmount()).build();
     }
     private ActivityLogDTO toLogDTO(ActivityLog l) {
         return ActivityLogDTO.builder().id(l.getId()).username(l.getUsername()).fullName(l.getFullName())

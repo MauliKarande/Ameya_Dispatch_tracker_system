@@ -67,6 +67,12 @@
       <a href="#" class="nav-item nav-hide-sales-exec" data-page="all-wo" title="All Dispatch Lists">
         <span class="nav-icon">☰</span><span class="nav-label">All Dispatch Lists</span>
       </a>
+      <a href="#" class="nav-item nav-hide-sales-exec" data-page="invoice-wise" title="Invoice Wise">
+        <span class="nav-icon">🧾</span><span class="nav-label">Invoice Wise</span>
+      </a>
+      <a href="#" class="nav-item nav-invoice-split" data-page="split-archive" title="Split Archive" style="display:none">
+        <span class="nav-icon">&#9707;</span><span class="nav-label">Split Archive</span>
+      </a>
       <a href="#" class="nav-item nav-only-sales-exec" data-page="rfd" title="Ready for Dispatch">
         <span class="nav-icon">🚚</span><span class="nav-label">Ready for Dispatch</span>
       </a>
@@ -75,6 +81,9 @@
       </a>
       <a href="#" class="nav-item nav-only-admin" data-page="user-mgmt" title="User Management">
         <span class="nav-icon">👥</span><span class="nav-label">User Management</span>
+      </a>
+      <a href="#" class="nav-item nav-only-accountant" data-page="invoice-mail" title="Send Invoice Mail" style="display:none">
+        <span class="nav-icon">📧</span><span class="nav-label">Send Invoice Mail</span>
       </a>
       <a href="#" class="nav-item nav-only-logistic" data-page="exchange-rates" title="Exchange Rates">
         <span class="nav-icon">💱</span><span class="nav-label">Exchange Rates</span>
@@ -272,6 +281,10 @@
           </div>
         </div>
         <div class="field-group">
+          <label>Note <span style="font-weight:400;color:var(--text3)">(optional — shown to everyone on this DL)</span></label>
+          <textarea id="woNote" rows="2" placeholder="Anything the stores, invoice and dispatch team should know about this DL…"></textarea>
+        </div>
+        <div class="field-group">
           <label>Upload Excel File (.xlsx) <span class="req">*</span></label>
           <div class="file-drop" id="excelDropZone">
             <div class="file-drop-icon">📊</div>
@@ -346,6 +359,70 @@
       </div>
       <div id="allWoContent"></div>
       <div id="allWoPagination" class="pagination-bar"></div>
+    </section>
+
+    <!-- INVOICE WISE VIEW -->
+    <section id="pageInvoiceWise" class="page">
+      <div class="page-header">
+        <div><h2 class="page-title">Invoice Wise</h2><p class="page-sub">Dispatch lists grouped by invoice number</p></div>
+        <div class="page-actions">
+          <button class="btn btn-outline btn-sm" id="invWiseToggleFilterBtn">Search / Filter</button>
+          <button class="btn btn-outline btn-sm" id="invWiseExportCsvBtn">&#8595; Export CSV</button>
+        </div>
+      </div>
+      <div class="filter-bar" id="invWiseFilterBar">
+        <input class="filter-input" id="invWiseFilterQ" placeholder="&#128269;  Search by invoice no, customer or DL no…" type="text"/>
+        <select class="filter-select" id="invWiseSort">
+          <option value="invoice_desc">Invoice No. — newest first</option>
+          <option value="invoice_asc">Invoice No. — oldest first</option>
+          <option value="date_desc">Invoice Date — newest first</option>
+          <option value="date_asc">Invoice Date — oldest first</option>
+          <option value="customer_asc">Customer A–Z</option>
+        </select>
+        <select class="filter-select" id="invWiseOnly">
+          <option value="invoiced">With invoice only</option>
+          <option value="all">Include DLs without invoice</option>
+        </select>
+        <button class="btn btn-outline btn-sm" id="invWiseFilterClearBtn">&#10005; Clear</button>
+      </div>
+      <div id="invWiseContent"></div>
+    </section>
+
+    <!-- SPLIT ARCHIVE -->
+    <section id="pageSplitArchive" class="page">
+      <div class="page-header">
+        <div>
+          <h2 class="page-title">Split Archive</h2>
+          <p class="page-sub">Save PO-wise split invoices into the export invoice folders</p>
+        </div>
+        <div class="page-actions">
+          <select class="filter-select" id="archYear"></select>
+          <select class="filter-select" id="archMonth"></select>
+          <button class="btn btn-outline btn-sm" id="archScanBtn">&#128269; Scan month</button>
+        </div>
+      </div>
+      <div id="archNotice"></div>
+      <div id="archContent"><div class="empty-state">Choose a month and scan it.</div></div>
+    </section>
+
+    <!-- SEND INVOICE MAIL (Accountant) -->
+    <section id="pageInvoiceMail" class="page">
+      <div class="page-header">
+        <div>
+          <h2 class="page-title">Send Invoice Mail</h2>
+          <p class="page-sub">Email finished invoices to customers from the accounts mailbox</p>
+        </div>
+        <div class="page-actions" id="imMailboxBox"></div>
+      </div>
+      <div id="imBanner"></div>
+      <div class="im-tabs">
+        <button class="im-tab active" data-imtab="queue">Invoices to send</button>
+        <button class="im-tab" data-imtab="contacts">Customer contacts</button>
+        <button class="im-tab" data-imtab="template">Mail template</button>
+        <button class="im-tab" data-imtab="schedules">Scheduled</button>
+        <button class="im-tab" data-imtab="log">Sent log</button>
+      </div>
+      <div id="imContent"><div class="empty-state">Loading…</div></div>
     </section>
 
     <!-- DISPATCH DETAIL -->
@@ -481,6 +558,7 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="/static/js/app.js"></script>
+<script src="/static/js/invoice-mail.js"></script>
 <script>
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
@@ -567,7 +645,7 @@
               <tr style="background:var(--navy,#1e3a6e);color:#fff">
                 <th style="padding:7px 8px;text-align:center;width:28px">☐</th>
                 <th style="padding:7px 6px;text-align:center;width:36px">Row</th>
-                <th style="padding:7px 10px;text-align:left">Part No.</th>
+                <th style="padding:7px 10px;text-align:left">Part No. <span style="font-weight:400;opacity:.75;font-size:.82em">✎ editable</span></th>
                 <th style="padding:7px 6px;text-align:center">Qty</th>
                 <th style="padding:7px 10px;text-align:right">Amount</th>
                 <th style="padding:7px 8px;text-align:center">PO No.</th>

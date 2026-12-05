@@ -52,7 +52,8 @@ public class SecurityConfig {
                     "/css/**", "/js/**", "/*.ico", "/h2-console/**",
                     "/api/files/download/**", "/api/files/view/**",
                     "/api/notifications/stream", "/api/lookup/**",
-                    "/manifest.json", "/sw.js"
+                    "/manifest.json", "/sw.js",
+                    "/api/internal/it-alert"   // localhost + key only, checked in ItAlertController
                 ).permitAll()
                 .anyRequest().authenticated()
             )

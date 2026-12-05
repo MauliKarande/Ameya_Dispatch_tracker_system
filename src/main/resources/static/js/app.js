@@ -226,11 +226,11 @@ function showApp() {
   setupNotificationBanner();
   // Cart badge for all roles except ADMIN
   const _role = State.user?.role;
-  if (_role !== 'ADMIN') refreshCartBadge();
+  if (_role !== 'ADMIN' && _role !== 'ACCOUNTANT') refreshCartBadge();
 
   const savedPage = localStorage.getItem('lastPage');
   const savedWoId = localStorage.getItem('lastWoId');
-  const allowedPages = ['dashboard','create-wo','all-wo','rfd','detail','user-mgmt','store-cart'];
+  const allowedPages = ['dashboard','create-wo','all-wo','rfd','detail','user-mgmt','store-cart','invoice-mail'];
   let targetPage = savedPage && allowedPages.includes(savedPage) ? savedPage : null;
 
   if (State.user?.role === 'ADMIN') {
@@ -238,8 +238,12 @@ function showApp() {
   } else if (State.user?.role === 'SALES_EXECUTIVE') {
     // Sales Exec only sees the RFD page
     if (targetPage !== 'rfd') targetPage = 'rfd';
+  } else if (State.user?.role === 'ACCOUNTANT') {
+    // Accountant's home is the invoice mail page; dispatch pages are view-only for them
+    if (!targetPage || targetPage === 'user-mgmt' || targetPage === 'rfd' || targetPage === 'create-wo'
+        || targetPage === 'store-cart') targetPage = 'invoice-mail';
   } else {
-    if (targetPage === 'user-mgmt' || targetPage === 'rfd') targetPage = 'dashboard';
+    if (targetPage === 'user-mgmt' || targetPage === 'rfd' || targetPage === 'invoice-mail') targetPage = 'dashboard';
     if (!targetPage) targetPage = 'dashboard';
   }
 
@@ -299,6 +303,7 @@ function setupUserUI() {
   const isInvoiceCreator = u.role === 'INVOICE_CREATOR';
   const isSalesExec   = u.role === 'SALES_EXECUTIVE';
   const isLogistic    = u.role === 'LOGISTIC';
+  const isAccountant  = u.role === 'ACCOUNTANT';
 
   // Show/hide nav items by role
   document.querySelectorAll('.nav-only-gm').forEach(el => el.style.display = isGM ? '' : 'none');
@@ -306,9 +311,13 @@ function setupUserUI() {
   document.querySelectorAll('.nav-only-invoice-creator').forEach(el => el.style.display = isInvoiceCreator ? '' : 'none');
   document.querySelectorAll('.nav-only-sales-exec').forEach(el => el.style.display = isSalesExec ? '' : 'none');
   document.querySelectorAll('.nav-only-logistic').forEach(el => el.style.display = isLogistic ? '' : 'none');
+  document.querySelectorAll('.nav-only-accountant').forEach(el => el.style.display = isAccountant ? '' : 'none');
   document.querySelectorAll('.nav-hide-sales-exec').forEach(el => el.style.display = isSalesExec ? 'none' : '');
   // Store Cart visible to Store + General Manager + Sales Executive
-  document.querySelectorAll('.nav-store-cart').forEach(el => el.style.display = !isAdmin ? '' : 'none');
+  document.querySelectorAll('.nav-store-cart').forEach(el => el.style.display = !isAdmin && !isAccountant ? '' : 'none');
+  // Splitting archived invoices is invoice work
+  document.querySelectorAll('.nav-invoice-split').forEach(el =>
+    el.style.display = (isInvoiceCreator || isGM) ? '' : 'none');
 
   // ADMIN cannot touch dispatches — redirect to user-mgmt as home
   if (isAdmin) {
@@ -332,7 +341,7 @@ function setupUserUI() {
 }
 
 function roleLabel(role) {
-  const map = { ADMIN:'Admin', GENERAL_MANAGER:'General Manager', STORE:'Store', INVOICE_CREATOR:'Invoice Creator', SALES_EXECUTIVE:'Sales Executive', GUEST:'Guest', LOGISTIC:'Logistic' };
+  const map = { ADMIN:'Admin', GENERAL_MANAGER:'General Manager', STORE:'Store', INVOICE_CREATOR:'Invoice Creator', SALES_EXECUTIVE:'Sales Executive', GUEST:'Guest', LOGISTIC:'Logistic', ACCOUNTANT:'Accountant' };
   return map[role] || role;
 }
 
@@ -349,6 +358,7 @@ function bindNav() {
 function navigateTo(page) {
   _focusedRowIndex = -1;
   removeTallyFloatBtn();
+  removeTallyGeneratedBadge();
   if (State.page !== page) {
     State.prevPage = State.page;
     history.pushState({ appPage: page }, '');
@@ -366,11 +376,14 @@ function navigateTo(page) {
     'dashboard':   { pageId:'pageDashboard',  title:'Dashboard' },
     'create-wo':   { pageId:'pageCreateWo',   title:'New Dispatch' },
     'all-wo':      { pageId:'pageAllWo',      title:'All Dispatch Lists' },
+    'invoice-wise':{ pageId:'pageInvoiceWise',title:'Invoice Wise' },
     'rfd':         { pageId:'pageRfd',        title:'Ready for Dispatch' },
     'detail':      { pageId:'pageWoDetail',   title:'Dispatch Detail' },
     'user-mgmt':   { pageId:'pageUserMgmt',   title:'User Management' },
     'store-cart':  { pageId:'pageStoreCart',  title:'Store Cart' },
     'exchange-rates': { pageId:'pageExchangeRates', title:'Exchange Rates' },
+    'split-archive': { pageId:'pageSplitArchive', title:'Split Archive' },
+    'invoice-mail': { pageId:'pageInvoiceMail', title:'Send Invoice Mail' },
   };
   const info = pageMap[page];
   if (!info) return;
@@ -387,10 +400,13 @@ function navigateTo(page) {
   }
   if (page === 'create-wo') initCreateForm();
   if (page === 'all-wo') loadAllWo();
+  if (page === 'invoice-wise') loadInvoiceWise();
+  if (page === 'split-archive') loadSplitArchive();
   if (page === 'rfd') loadRFDPage();
   if (page === 'user-mgmt') loadUserManagement();
   if (page === 'store-cart') loadStoreCart();
   if (page === 'exchange-rates') loadExchangeRatesPage();
+  if (page === 'invoice-mail') loadInvoiceMailPage();
 }
 
 // ── LOOKUP DATA ────────────────────────────────────────────────────
@@ -727,7 +743,7 @@ function woCard(w) {
       </div>
       <div>${statusBadgeHtml(w.status)}</div>
     </div>
-    <div class="wo-card-steps">${stepsHtml}</div>
+    <div class="wo-card-steps">${stepsHtml}${mailBadge(w, false)}</div>
     <div class="wo-card-actions" onclick="event.stopPropagation()">
       <button class="btn btn-outline btn-sm" onclick="openWoDetail(${w.id})">👁 View</button>
       ${xlsBtn}${pdfBtn}
@@ -752,9 +768,9 @@ function woRow(w) {
     <td><span class="badge badge-ip" style="font-size:.72rem">${esc(w.invoiceType||'Commercial')}</span></td>
     <td>${stepBadge(w.stockStatus)}</td>
     <td>${stepBadge(w.packagingStatus)}<br><span style="font-size:.7rem;color:var(--text3)">${w.packingType==='01_BOX'?'01 Box':w.packingType==='MORE_THAN_ONE_BOX'?'>1 Box':''}</span></td>
-    <td>${stepBadge(w.invoiceStatus)}${w.invoiceNumber?`<br><span style="font-size:.7rem;color:var(--text3)"><strong>${esc(w.invoiceNumber)}</strong></span>`:''}</td>
+    <td>${stepBadge(w.invoiceStatus)}${w.invoiceNumber?`<br><span style="font-size:.7rem;color:var(--text3)"><strong class="${w.invoiceCancelled?'inv-struck':''}">${esc(w.invoiceNumber)}</strong></span>`:''}${invCancelTag(w)}</td>
     <td>${stepBadge(w.readyForDispatchStatus||'PENDING')}</td>
-    <td>${stepBadge(w.collectionStatus||'PENDING')}</td>
+    <td>${stepBadge(w.collectionStatus||'PENDING')}${mailBadge(w)}</td>
     <td>${statusBadge}</td>
     <td>${versionBadge}</td>
     <td>${flags||'—'}</td>
@@ -763,6 +779,24 @@ function woRow(w) {
       ${xlsBtn}${pdfBtn}
     </td>
   </tr>`;
+}
+
+// Invoice mail to the customer, shown under the collection badge; hover for the details.
+const MAIL_BADGES = {
+  SENT:      ['✉ Mailed',     '#1d4ed8', '#dbeafe'],
+  DELIVERED: ['✉ Delivered',  '#15803d', '#dcfce7'],
+  BOUNCED:   ['✉ Bounced',    '#b91c1c', '#fee2e2'],
+  DELAYED:   ['✉ Delayed',    '#b45309', '#fef3c7'],
+  WAITING:   ['✉ Mail waiting', '#b45309', '#fef3c7'],
+  FAILED:    ['✉ Mail failed', '#b91c1c', '#fee2e2'],
+  MONTHLY:   ['✉ Monthly mail', '#475569', '#f1f5f9'],
+  NOT_SENT:  ['✉ Not mailed', '#475569', '#f1f5f9'],
+};
+
+function mailBadge(w, block = true) {
+  const b = MAIL_BADGES[w.mailStatus];
+  if (!b) return '';
+  return `${block ? '<br>' : ''}<span class="badge" title="${esc(w.mailDetail || '')}" style="font-size:.66rem;margin-top:3px;color:${b[1]};background:${b[2]};cursor:help">${b[0]}</span>`;
 }
 
 function stepBadge(status) {
@@ -923,7 +957,7 @@ function renderRFDPendingPage() {
         ${remarkLine}
         <div class="rfd-customer">${esc(wo.customerName)}</div>
         <div class="rfd-meta">
-          ${wo.invoiceNumber ? `Invoice: <strong>${esc(wo.invoiceNumber)}</strong> &nbsp;·&nbsp;` : ''}
+          ${wo.invoiceNumber ? `Invoice: <strong>${esc(wo.invoiceNumber)}</strong>${invCancelTag(wo)} &nbsp;·&nbsp;` : ''}
           ${esc(wo.shipmentMode || '—')} &nbsp;·&nbsp; ${formatDate(wo.woDate)}
         </div>
       </div>
@@ -994,7 +1028,7 @@ function renderRFDDonePage() {
           ${remarkLine}
           <div class="rfd-customer">${esc(wo.customerName)}</div>
           <div class="rfd-meta">
-            ${wo.invoiceNumber ? `Invoice: <strong>${esc(wo.invoiceNumber)}</strong> &nbsp;·&nbsp;` : ''}
+            ${wo.invoiceNumber ? `Invoice: <strong>${esc(wo.invoiceNumber)}</strong>${invCancelTag(wo)} &nbsp;·&nbsp;` : ''}
             ${esc(wo.shipmentMode || '—')} &nbsp;·&nbsp; ${formatDate(wo.woDate)}
           </div>
         </div>
@@ -1200,7 +1234,8 @@ async function submitCreateWo() {
   try {
     const amountTotal = await _calcExcelInvoiceTotal(excelFile);
     const formData = new FormData();
-    formData.append('data', new Blob([JSON.stringify({ customerName, shipmentMode, invoiceType, woDate })], { type:'application/json' }));
+    const note = (id('woNote')?.value || '').trim();
+    formData.append('data', new Blob([JSON.stringify({ customerName, shipmentMode, invoiceType, woDate, note })], { type:'application/json' }));
     formData.append('excelFile', excelFile);
     if (amountTotal != null) formData.append('amountTotal', amountTotal);
     const res = await apiFormData('/api/workorders', formData);
@@ -1259,7 +1294,7 @@ function renderWoDetail(wo) {
   id('detailWoNumber').textContent = wo.woNumber;
   id('detailCustomerName').textContent = wo.customerName;
   id('detailWoBadges').innerHTML = statusBadgeHtml(wo.status) +
-    (wo.revised ? ` <span class="badge badge-revised">Rev v${wo.version}</span>` : '');
+    (wo.revised ? ` <span class="badge badge-revised">Rev v${wo.version}</span>` : '') + invCancelTag(wo);
   const deleteBtn = id('btnDeleteWo');
   if (deleteBtn) {
     deleteBtn.style.display = State.user?.role === 'GENERAL_MANAGER' ? 'flex' : 'none';
@@ -1269,6 +1304,22 @@ function renderWoDetail(wo) {
 
   const role = State.user?.role;
   const html = `
+    ${wo.invoiceCancelled ? `
+    <div class="inv-cancel-banner">
+      <div class="inv-cancel-title">✕ Invoice ${esc(wo.invoiceNumber || '')} cancelled</div>
+      <div>This invoice is no longer valid. Do not dispatch, print or mail it. The DL and its other records are kept as they were.</div>
+      ${wo.invoiceCancelReason ? `<div style="margin-top:4px"><strong>Reason:</strong> ${esc(wo.invoiceCancelReason)}</div>` : ''}
+      <div class="inv-cancel-meta">Marked cancelled${wo.invoiceCancelledBy ? ' by ' + esc(wo.invoiceCancelledBy) : ''}${wo.invoiceCancelledAt ? ' on ' + formatDate(wo.invoiceCancelledAt) : ''}</div>
+    </div>` : ''}
+    ${wo.creationNote ? `
+    <div style="background:var(--blue-50,#eff6ff);border:1px solid var(--blue-100,#dbeafe);border-left:4px solid var(--blue-600,#2563eb);
+                border-radius:var(--radius);padding:10px 14px;margin-bottom:14px">
+      <div style="font-size:.72rem;font-weight:700;letter-spacing:.04em;color:var(--blue-700,#1d4ed8);text-transform:uppercase">
+        Note from ${esc(wo.createdBy || 'DL creator')}
+      </div>
+      <div style="font-size:.88rem;margin-top:3px;white-space:pre-wrap">${esc(wo.creationNote)}</div>
+    </div>` : ''}
+
     <!-- Info Grid -->
     <div class="detail-grid">
       <div class="detail-section">
@@ -1318,15 +1369,19 @@ function renderWoDetail(wo) {
         <div class="detail-section-body">
           ${renderFileSection('Excel Files', wo.excelFiles, `${wo.customerName} ${wo.woNumber}`)}
           ${renderFileSection('Invoice PDFs', wo.pdfFiles)}
+          ${renderSplitSection(wo)}
         </div>
       </div>
 
-      <div class="detail-section">
-        <div class="detail-section-header">Notes & Issues</div>
-        <div class="detail-section-body">
-          ${renderNotesSection(wo, role)}
+      <div class="detail-section" id="invoiceCheckSection" style="display:none">
+        <div class="detail-section-header">Invoice Check
+          <span id="invoiceCheckSummary" style="font-weight:600;font-size:.78rem"></span>
         </div>
+        <div class="detail-section-body" id="invoiceCheckBody"></div>
       </div>
+
+      ${renderNoteSection(wo, role)}
+      ${renderIssueSection(wo, role)}
     </div>
 
     <!-- DL Remark (orange, visible to all) -->
@@ -1414,7 +1469,7 @@ function renderInvoiceStep(wo, role) {
   const canCreateInvoice = canToggle && (wo.latestExcelFileId || (wo.excelFiles && wo.excelFiles.length > 0));
   return `<div class="step-row">
     <div>
-      <div class="step-label">Invoice ${wo.invoiceNumber ? `<small style="color:var(--text3)">(<strong>${wo.invoiceNumber}</strong>${wo.invoiceDate ? ' · ' + formatDate(wo.invoiceDate) : ''})</small>` : ''}</div>
+      <div class="step-label">Invoice ${wo.invoiceNumber ? `<small style="color:var(--text3)">(<strong>${wo.invoiceNumber}</strong>${wo.invoiceDate ? ' · ' + formatDate(wo.invoiceDate) : ''})</small>` : ''}${invCancelTag(wo)}</div>
       <div class="step-sub">${isDone && wo.invoiceUpdatedBy ? 'By '+wo.invoiceUpdatedBy : ''}</div>
     </div>
     <div class="step-actions">
@@ -1454,7 +1509,7 @@ function renderCollectionStep(wo, role) {
   return `<div class="step-row">
     <div><div class="step-label">Collection</div><div class="step-sub">${isDone && wo.collectionUpdatedBy ? 'By '+wo.collectionUpdatedBy+(wo.collectionUpdatedAt?' · '+formatDate(wo.collectionUpdatedAt):'') : ''}</div></div>
     <div class="step-actions">
-      ${stepBadge(wo.collectionStatus||'PENDING')}
+      ${stepBadge(wo.collectionStatus||'PENDING')}${mailBadge(wo, false)}
       ${canToggle && !isDone ? `<button class="btn btn-success btn-xs" id="collectionDoneBtn">Mark Done</button>` : ''}
       ${canRevert ? `<button class="btn btn-amber btn-xs" id="collectionRevertBtn">Revert</button>` : ''}
     </div>
@@ -1497,6 +1552,10 @@ function renderFileSection(title, files, downloadPrefix = null) {
         const invoiceViewBtn = (isExcel && title === 'Excel Files')
           ? `<button class="btn btn-outline btn-xs" data-fid="${f.id}" data-fname="${esc(name)}" onclick="viewExcelInvoice(+this.dataset.fid, this.dataset.fname)">📄 Invoice View</button>`
           : '';
+        // Every revision after the first can be compared with the version before it
+        const changesBtn = (isExcel && title === 'Excel Files' && f.version > 1)
+          ? `<button class="btn btn-outline btn-xs" onclick="showRevisionChanges(${f.version})">⇄ What changed in v${f.version}</button>`
+          : '';
         const viewBtn = isPdf
           ? `<a href="${f.downloadUrl.replace('/download/','/view/')}?token=${State.token}" target="_blank" class="btn btn-outline btn-xs">👁 View</a>`
           : isExcel
@@ -1504,6 +1563,11 @@ function renderFileSection(title, files, downloadPrefix = null) {
           : '';
         const deleteBtn = (isInvoicePdf && State.user?.role === 'INVOICE_CREATOR')
           ? `<button class="btn btn-danger btn-xs" onclick="deleteInvoicePdf(${f.id},'${esc(name)}')">🗑 Delete</button>`
+          : '';
+        // Only the live invoice can be split, and only by the people who handle invoices
+        const splitBtn = (isInvoicePdf && f.id === files[0].id
+                          && ['INVOICE_CREATOR','GENERAL_MANAGER'].includes(State.user?.role))
+          ? `<button class="btn btn-outline btn-xs" onclick="openInvoiceSplit()">⧉ Split Invoice</button>`
           : '';
         // For Excel files use blob download with customer-named filename; others use direct link
         const ext = name.match(/\.(xlsx?|csv)$/i)?.[0] || '.xlsx';
@@ -1518,7 +1582,9 @@ function renderFileSection(title, files, downloadPrefix = null) {
           <div style="display:flex;gap:4px;flex-wrap:wrap">
             ${viewBtn}
             ${invoiceViewBtn}
+            ${changesBtn}
             ${dlBtn}
+            ${splitBtn}
             ${deleteBtn}
           </div>
         </div>`;
@@ -1527,20 +1593,338 @@ function renderFileSection(title, files, downloadPrefix = null) {
   </div>`;
 }
 
-function renderNotesSection(wo, role) {
-  const noteHtml = `
-    <div style="margin-bottom:14px">
-      <div style="font-size:.78rem;font-weight:700;color:var(--text2);margin-bottom:6px">NOTE FOR INVOICE CREATOR</div>
-      ${wo.noteForInvoice ? `<div style="background:var(--surface2);border-radius:6px;padding:10px;font-size:.83rem">${esc(wo.noteForInvoice)}</div>` : `<div style="color:var(--text3);font-size:.78rem">No note</div>`}
-      ${(role === 'GENERAL_MANAGER' || role === 'STORE') ? `<button class="btn btn-outline btn-xs" id="editNoteBtn" style="margin-top:8px">✏ Edit Note</button>` : ''}
+// ── Split Archive ─────────────────────────────────────────────────────────
+// Splits invoices that already sit in the shared export folder, a month at a time: scan the month,
+// tick the ones carrying more than one purchase order, and save their splits back beside them.
+
+const Arch = { scan: null, busy: false };
+
+async function loadSplitArchive() {
+  const yearSel = id('archYear'), monthSel = id('archMonth');
+  if (!yearSel) return;
+  id('archScanBtn').onclick = scanSplitArchive;
+  if (yearSel.options.length) return;              // already set up
+
+  try {
+    const years = (await api('/api/export-archive/years', 'GET')).data || [];
+    yearSel.innerHTML = years.map(y => `<option value="${esc(y)}">${esc(y)}</option>`).join('');
+    yearSel.onchange = loadArchiveMonths;
+    await loadArchiveMonths();
+  } catch (e) {
+    id('archContent').innerHTML = `<div class="alert alert-error" style="display:block">${esc(e.message)}</div>`;
+  }
+}
+
+async function loadArchiveMonths() {
+  const yearSel = id('archYear'), monthSel = id('archMonth');
+  const months = (await api(`/api/export-archive/months?year=${encodeURIComponent(yearSel.value)}`, 'GET')).data || [];
+  monthSel.innerHTML = months.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+  if (months.length) monthSel.value = months[months.length - 1];   // newest month by default
+}
+
+async function scanSplitArchive() {
+  const year = id('archYear').value, month = id('archMonth').value;
+  const btn = id('archScanBtn');
+  btn.disabled = true; btn.textContent = 'Reading invoices…';
+  id('archContent').innerHTML = `<div class="empty-state">Reading every invoice in ${esc(month)}. This takes a moment.</div>`;
+  try {
+    const res = await api(`/api/export-archive/scan?year=${encodeURIComponent(year)}&month=${encodeURIComponent(month)}`, 'GET');
+    Arch.scan = res.data;
+    renderSplitArchive();
+  } catch (e) {
+    id('archContent').innerHTML = `<div class="alert alert-error" style="display:block">${esc(e.message)}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = '🔍 Scan month';
+  }
+}
+
+function renderSplitArchive() {
+  const s = Arch.scan;
+  if (!s) return;
+  const money = v => v == null ? '—' : Number(v).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+
+  id('archNotice').innerHTML = s.canWriteToArchive ? '' :
+    `<div class="alert alert-error" style="display:block;margin-bottom:12px">
+       <strong>The archive share is read-only to this server.</strong><br>${esc(s.note || '')}
+     </div>`;
+
+  const rows = (s.invoices || []).map(inv => {
+    const can = !inv.problem && inv.poCount > 1;
+    const status = inv.problem ? `<span style="color:var(--red,#dc2626)">${esc(inv.problem)}</span>`
+      : inv.poCount < 2 ? `<span style="color:var(--text3)">one PO — nothing to split</span>`
+      : inv.existingSplits > 0 ? `<span style="color:var(--text3)">already has ${inv.existingSplits} file(s)</span>`
+      : `<span style="color:var(--green,#38a169);font-weight:600">${inv.poCount} splits to write</span>`;
+    return `<tr>
+      <td style="padding:5px 8px">
+        <input type="checkbox" class="arch-pick" value="${esc(inv.folder)}"
+               ${can ? '' : 'disabled'} ${inv.needsSplit ? 'checked' : ''}>
+      </td>
+      <td style="padding:5px 8px;white-space:nowrap"><strong>${esc(inv.invoiceNumber || '—')}</strong></td>
+      <td style="padding:5px 8px">${esc(inv.party || inv.folder)}</td>
+      <td style="padding:5px 8px;text-align:right">${inv.poCount || 0}</td>
+      <td style="padding:5px 8px;text-align:right;font-variant-numeric:tabular-nums">${money(inv.total)}</td>
+      <td style="padding:5px 8px;font-size:.8rem">${status}</td>
+    </tr>`;
+  }).join('');
+
+  const ready = (s.invoices || []).filter(i => i.needsSplit).length;
+  id('archContent').innerHTML = `
+    <div style="font-size:.82rem;color:var(--text3);margin-bottom:8px">
+      ${(s.invoices || []).length} invoice folders in ${esc(s.month)} ·
+      <strong style="color:var(--green,#38a169)">${ready}</strong> ready to split ·
+      saving to <code style="font-size:.78rem">${esc(s.root)}</code>
+    </div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+      <button class="btn btn-outline btn-xs" id="archAll">Select all that can be split</button>
+      <button class="btn btn-outline btn-xs" id="archNone">Clear selection</button>
+      <label style="font-size:.8rem;display:flex;align-items:center;gap:4px">
+        <input type="checkbox" id="archOverwrite"> Replace folders that already have splits
+      </label>
+      <button class="btn btn-success btn-sm" id="archGoBtn" style="margin-left:auto">
+        ▶ Generate &amp; Save <span id="archCount"></span>
+      </button>
+    </div>
+    <div style="overflow:auto;max-height:60vh">
+      <table style="width:100%;border-collapse:collapse;font-size:.84rem">
+        <thead><tr style="text-align:left;color:var(--text3);position:sticky;top:0;background:var(--bg,#fff)">
+          <th style="padding:5px 8px"></th><th style="padding:5px 8px">Invoice</th>
+          <th style="padding:5px 8px">Party</th><th style="padding:5px 8px;text-align:right">POs</th>
+          <th style="padding:5px 8px;text-align:right">Amount</th><th style="padding:5px 8px">Status</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
     </div>`;
-  const issueHtml = `
-    <div>
-      <div style="font-size:.78rem;font-weight:700;color:var(--text2);margin-bottom:6px">INVOICE ISSUE</div>
-      ${wo.invoiceIssue ? `<div style="background:var(--red-bg);border-radius:6px;padding:10px;font-size:.83rem;color:var(--red)">⚠ ${esc(wo.invoiceIssue)}</div>` : `<div style="color:var(--text3);font-size:.78rem">No issues</div>`}
-      ${role === 'INVOICE_CREATOR' ? `<button class="btn btn-outline btn-xs" id="reportIssueBtn" style="margin-top:8px">${wo.invoiceIssue ? '✏ Update Issue' : '⚠ Report Issue'}</button>` : ''}
+
+  const refresh = () => {
+    const n = document.querySelectorAll('.arch-pick:checked').length;
+    id('archCount').textContent = n ? `(${n})` : '';
+    id('archGoBtn').disabled = n === 0;
+  };
+  document.querySelectorAll('.arch-pick').forEach(c => c.addEventListener('change', refresh));
+  id('archAll').onclick  = () => { document.querySelectorAll('.arch-pick:not(:disabled)').forEach(c => c.checked = true);  refresh(); };
+  id('archNone').onclick = () => { document.querySelectorAll('.arch-pick').forEach(c => c.checked = false); refresh(); };
+  id('archGoBtn').onclick = generateSplitArchive;
+  refresh();
+}
+
+async function generateSplitArchive() {
+  if (Arch.busy) return;
+  const folders = [...document.querySelectorAll('.arch-pick:checked')].map(c => c.value);
+  if (!folders.length) return;
+  const overwrite = id('archOverwrite').checked;
+  if (!confirm(`Generate split invoices for ${folders.length} invoice(s) and save them into the export folders?`)) return;
+
+  Arch.busy = true;
+  const btn = id('archGoBtn');
+  btn.disabled = true; btn.textContent = 'Generating…';
+  try {
+    const res = await api('/api/export-archive/generate', 'POST',
+      { year: Arch.scan.year, month: Arch.scan.month, folders, overwrite });
+    showToast(res.message || 'Done', 'success');
+    renderArchiveResult(res.data);
+  } catch (e) {
+    showToast(e.message, 'error');
+    btn.disabled = false; btn.textContent = '▶ Generate & Save';
+  } finally {
+    Arch.busy = false;
+  }
+}
+
+function renderArchiveResult(r) {
+  const colour = o => o === 'WRITTEN' ? 'var(--green,#38a169)'
+                    : o === 'FAILED'  ? 'var(--red,#dc2626)' : 'var(--text3)';
+  const rows = (r.invoices || []).map(i => `<tr>
+      <td style="padding:4px 8px;color:${colour(i.outcome)};font-weight:700">${esc(i.outcome || '')}</td>
+      <td style="padding:4px 8px;white-space:nowrap">${esc(i.invoiceNumber || i.folder)}</td>
+      <td style="padding:4px 8px">${esc(i.party || '')}</td>
+      <td style="padding:4px 8px;text-align:right">${i.written || 0}</td>
+      <td style="padding:4px 8px;font-size:.8rem;color:var(--text3)">${esc(i.problem || '')}</td>
+    </tr>`).join('');
+  const written = (r.invoices || []).filter(i => i.outcome === 'WRITTEN').length;
+  const files = (r.invoices || []).reduce((n, i) => n + (i.written || 0), 0);
+  id('archContent').innerHTML = `
+    <div class="alert ${files ? 'alert-success' : 'alert-error'}" style="display:block;margin-bottom:10px">
+      <strong>${written} invoice(s) split into ${files} files.</strong>
+      ${r.canWriteToArchive ? '' : `<br>${esc(r.note || '')}<br><code style="font-size:.78rem">${esc(r.stagingDir || '')}</code>`}
+    </div>
+    <table style="width:100%;border-collapse:collapse;font-size:.84rem">
+      <thead><tr style="text-align:left;color:var(--text3)">
+        <th style="padding:4px 8px">Result</th><th style="padding:4px 8px">Invoice</th>
+        <th style="padding:4px 8px">Party</th><th style="padding:4px 8px;text-align:right">Files</th>
+        <th style="padding:4px 8px">Note</th>
+      </tr></thead><tbody>${rows}</tbody>
+    </table>
+    <button class="btn btn-outline btn-sm" id="archRescanBtn" style="margin-top:12px">↻ Scan the month again</button>`;
+  id('archRescanBtn').onclick = scanSplitArchive;
+}
+
+// ── PO-wise split invoices ────────────────────────────────────────────────
+// The uploaded invoice can cover several purchase orders. Splitting it writes one invoice per
+// order, suffixed -A, -B, -C, and attaches them to the same DL. The original is never changed.
+
+function renderSplitSection(wo) {
+  const files = wo.splitFiles || [];
+  if (!files.length) return '';
+  return `<div style="margin-bottom:12px">
+    <strong style="font-size:.78rem;color:var(--text2)">Split Invoices (PO-wise)</strong>
+    <div class="file-list" style="margin-top:6px">
+      ${files.map(f => `<div class="file-item">
+        <div>
+          <div class="file-name">${esc(f.originalFileName || '')}</div>
+          <div class="file-meta">PO ${esc(f.splitPoNumber || '—')}
+            ${f.splitAmount != null ? ` · <span style="color:var(--green,#38a169);font-weight:600">${Number(f.splitAmount).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span>` : ''}
+          </div>
+        </div>
+        <div style="display:flex;gap:4px;flex-wrap:wrap">
+          <a href="${f.downloadUrl.replace('/download/','/view/')}?token=${State.token}" target="_blank" class="btn btn-outline btn-xs">👁 View</a>
+          <a href="${f.downloadUrl}?token=${State.token}" class="btn btn-outline btn-xs">↓ Download</a>
+        </div>
+      </div>`).join('')}
+    </div>
+  </div>`;
+}
+
+// Reads the invoice and shows what the split would produce, before anything is written.
+async function openInvoiceSplit() {
+  const wo = State.currentWo;
+  if (!wo) return;
+  showModal('Split Invoice PO-wise',
+    `<div id="splitBody" style="font-size:.85rem;color:var(--text3)">Reading the invoice…</div>`,
+    [{ label:'Close', cls:'btn-outline', close:true }]);
+  try {
+    const res = await api(`/api/workorders/${wo.id}/invoice/split/preview`, 'GET');
+    renderSplitPreview(res.data || {});
+  } catch (e) {
+    const body = id('splitBody');
+    if (body) body.innerHTML = `<div class="alert alert-error" style="display:block">${esc(e.message)}</div>`;
+  }
+}
+
+function renderSplitPreview(p) {
+  const body = id('splitBody');
+  if (!body) return;
+  const money = v => v == null ? '—' : Number(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+  const reconciled = p.canGenerate;
+
+  const rows = (p.parts || []).map(part => `<tr>
+      <td style="padding:4px 8px;font-weight:700">${esc(part.suffix)}</td>
+      <td style="padding:4px 8px">${esc(part.poNumber || '')}</td>
+      <td style="padding:4px 8px;color:var(--text3)">${esc(part.poDate || '')}</td>
+      <td style="padding:4px 8px;text-align:right">${part.itemCount}</td>
+      <td style="padding:4px 8px;text-align:right">${esc(part.qty || '')}</td>
+      <td style="padding:4px 8px;text-align:right;font-variant-numeric:tabular-nums">${money(part.amount)}</td>
+      <td style="padding:4px 8px">${part.downloadUrl
+          ? `<a href="${part.downloadUrl}?token=${State.token}" class="btn btn-outline btn-xs">↓</a>` : ''}</td>
+    </tr>`).join('');
+
+  const dropped = (p.totalPagesInFile || 0) - (p.commercialPages || 0);
+
+  body.innerHTML = `
+    <div style="display:flex;gap:18px;flex-wrap:wrap;font-size:.82rem;margin-bottom:10px">
+      <div><span style="color:var(--text3)">Invoice</span> <strong>${esc(p.invoiceNumber || '—')}</strong></div>
+      <div><span style="color:var(--text3)">Currency</span> <strong>${esc(p.currency || '—')}</strong></div>
+      <div><span style="color:var(--text3)">Items</span> <strong>${p.itemCount ?? '—'}</strong></div>
+      <div><span style="color:var(--text3)">Purchase orders</span> <strong>${(p.parts||[]).length}</strong></div>
+    </div>
+    ${dropped > 0 ? `<div style="font-size:.78rem;color:var(--text3);margin-bottom:8px">
+        ${p.commercialPages} commercial invoice page${p.commercialPages===1?'':'s'} will be split;
+        ${dropped} other page${dropped===1?'':'s'} in the file (e-Way Bill or similar) ${dropped===1?'is':'are'} not copied.
+      </div>` : ''}
+    <table style="width:100%;border-collapse:collapse;font-size:.82rem">
+      <tr style="color:var(--text3);text-align:left">
+        <th style="padding:4px 8px">#</th><th style="padding:4px 8px">P.O. No.</th>
+        <th style="padding:4px 8px">PO Date</th><th style="padding:4px 8px;text-align:right">Items</th>
+        <th style="padding:4px 8px;text-align:right">Qty</th>
+        <th style="padding:4px 8px;text-align:right">Amount</th><th></th>
+      </tr>
+      ${rows}
+      <tr style="border-top:1px solid var(--border,#ddd);font-weight:700">
+        <td colspan="5" style="padding:6px 8px;text-align:right">Sum of splits</td>
+        <td style="padding:6px 8px;text-align:right;font-variant-numeric:tabular-nums">${money(p.splitTotal)}</td><td></td>
+      </tr>
+      <tr>
+        <td colspan="5" style="padding:2px 8px;text-align:right;color:var(--text3)">Invoice total</td>
+        <td style="padding:2px 8px;text-align:right;font-variant-numeric:tabular-nums">${money(p.invoiceTotal)}</td><td></td>
+      </tr>
+      <tr style="color:${reconciled ? 'var(--green,#38a169)' : 'var(--red,#dc2626)'};font-weight:700">
+        <td colspan="5" style="padding:2px 8px;text-align:right">Difference</td>
+        <td style="padding:2px 8px;text-align:right;font-variant-numeric:tabular-nums">${money(p.difference)}</td><td></td>
+      </tr>
+    </table>
+    ${reconciled
+      ? `<div style="margin-top:10px;color:var(--green,#38a169);font-size:.82rem;font-weight:600">✓ Every line belongs to one purchase order and the parts add back up to the invoice.</div>`
+      : `<div class="alert alert-error" style="display:block;margin-top:10px">
+           <div style="font-weight:700;margin-bottom:4px">⚠ Cannot split this invoice</div>
+           <ul style="margin:0;padding-left:18px">${(p.problems||[]).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+         </div>`}
+    ${p.alreadyExists
+      ? `<div style="margin-top:10px;font-size:.82rem;color:var(--text3)">Split invoices already exist for this invoice. Generating again replaces them.</div>`
+      : ''}
+    <div style="margin-top:12px;display:flex;gap:6px;flex-wrap:wrap">
+      ${reconciled ? `<button class="btn btn-success btn-xs" id="splitGoBtn">${p.alreadyExists ? '↻ Regenerate' : '▶ Generate Split Invoices'}</button>` : ''}
+      ${p.alreadyExists ? `<button class="btn btn-danger btn-xs" id="splitDelBtn">🗑 Delete splits</button>` : ''}
     </div>`;
-  return noteHtml + issueHtml;
+
+  id('splitGoBtn')?.addEventListener('click', () => runInvoiceSplit(p.alreadyExists));
+  id('splitDelBtn')?.addEventListener('click', deleteInvoiceSplits);
+}
+
+async function runInvoiceSplit(regenerate) {
+  const wo = State.currentWo;
+  const btn = id('splitGoBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Generating…'; }
+  try {
+    const res = await api(`/api/workorders/${wo.id}/invoice/split?regenerate=${regenerate ? 'true' : 'false'}`, 'POST');
+    showToast(res.message || 'Split invoices generated', 'success');
+    renderSplitPreview(res.data || {});
+    await openWoDetail(wo.id);
+  } catch (e) {
+    showToast(e.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = regenerate ? '↻ Regenerate' : '▶ Generate Split Invoices'; }
+  }
+}
+
+async function deleteInvoiceSplits() {
+  const wo = State.currentWo;
+  if (!confirm('Delete the generated split invoices? The uploaded invoice itself is not affected.')) return;
+  try {
+    const res = await api(`/api/workorders/${wo.id}/invoice/split`, 'DELETE');
+    showToast(res.message || 'Split invoices removed', 'success');
+    closeModal();
+    await openWoDetail(wo.id);
+  } catch (e) {
+    showToast(e.message, 'error');
+  }
+}
+
+// A note and an issue are different things, so each gets its own section.
+function renderNoteSection(wo, role) {
+  return `
+    <div class="detail-section">
+      <div class="detail-section-header">Note for Invoice Creator
+        ${(role === 'GENERAL_MANAGER' || role === 'STORE') ? `<button class="btn btn-outline btn-xs" id="editNoteBtn">✏ Edit</button>` : ''}
+      </div>
+      <div class="detail-section-body">
+        ${wo.noteForInvoice
+          ? `<div style="background:var(--surface2);border-radius:6px;padding:10px;font-size:.83rem;white-space:pre-wrap">${esc(wo.noteForInvoice)}</div>
+             ${wo.noteUpdatedBy ? `<div style="font-size:.72rem;color:var(--text3);margin-top:6px">By ${esc(wo.noteUpdatedBy)}</div>` : ''}`
+          : `<div style="color:var(--text3);font-size:.8rem">No note</div>`}
+      </div>
+    </div>`;
+}
+
+function renderIssueSection(wo, role) {
+  return `
+    <div class="detail-section">
+      <div class="detail-section-header">Invoice Issue
+        ${role === 'INVOICE_CREATOR' ? `<button class="btn btn-outline btn-xs" id="reportIssueBtn">${wo.invoiceIssue ? '✏ Update' : '⚠ Report'}</button>` : ''}
+      </div>
+      <div class="detail-section-body">
+        ${wo.invoiceIssue
+          ? `<div style="background:var(--red-bg);border-radius:6px;padding:10px;font-size:.83rem;color:var(--red);white-space:pre-wrap">⚠ ${esc(wo.invoiceIssue)}</div>`
+          : `<div style="color:var(--text3);font-size:.8rem">No issues</div>`}
+      </div>
+    </div>`;
 }
 
 function renderActivityLog(logs) {
@@ -1644,10 +2028,20 @@ function bindDetailActions(wo) {
   id('reviseExcelBtn')?.addEventListener('click', () => showRevisionModal(wo));
   id('uploadPdfBtn')?.addEventListener('click', () => showUploadPdfModal(wo));
 
-  // Floating Create Invoice button for INVOICE_CREATOR
+  // Outcome of the last invoice-PDF upload checklist, loaded on its own so the
+  // rest of the page is not held up by it
+  loadInvoiceCheckSection(wo.id, wo);
+
+  // Floating Create Invoice button for INVOICE_CREATOR — once the invoice has
+  // been generated for this DL, swap it for a status badge instead.
   removeTallyFloatBtn();
+  removeTallyGeneratedBadge();
   if (State.user?.role === 'INVOICE_CREATOR' && wo.excelFiles && wo.excelFiles.length > 0) {
-    injectTallyFloatBtn(wo);
+    if (wo.invoiceStatus === 'DONE' && wo.invoiceNumber) {
+      injectTallyGeneratedBadge(wo);
+    } else {
+      injectTallyFloatBtn(wo);
+    }
   }
 }
 
@@ -1703,6 +2097,13 @@ function showPackingModal(wo) {
   });
 }
 
+/** Red "Invoice cancelled" tag for a DL whose invoice was cancelled, or nothing. */
+function invCancelTag(w) {
+  if (!w || !w.invoiceCancelled) return '';
+  const tip = 'Invoice ' + (w.invoiceNumber || '') + ' cancelled' + (w.invoiceCancelReason ? ' — ' + w.invoiceCancelReason : '');
+  return ` <span class="badge inv-cancel-tag" title="${esc(tip)}">Invoice cancelled</span>`;
+}
+
 // ── PACKING DETAILS MODAL (file upload — MORE_THAN_ONE_BOX only, after invoice) ──
 function showPackingDetailsModal(wo) {
   showModal('Upload Packing Details', `
@@ -1747,6 +2148,423 @@ function showPackingDetailsModal(wo) {
 }
 
 // ── INVOICE MODAL ──────────────────────────────────────────────────
+// ── INVOICE WISE VIEW ──────────────────────────────────────────────
+// The same dispatch lists as All Dispatch Lists, but led by invoice number so an
+// invoice can be looked up directly instead of hunting for the DL that carries it.
+let _invWiseRows = [];
+
+async function loadInvoiceWise() {
+  const content = id('invWiseContent');
+  if (!content) return;
+  content.innerHTML = '<div class="loading-state">Loading…</div>';
+  try {
+    if (!State.woList.length) await loadWoList();
+    _invWiseRows = (State.woList || []).slice();
+    bindInvoiceWiseControls();
+    renderInvoiceWise();
+  } catch (e) {
+    content.innerHTML = `<div style="color:var(--red,#dc2626);padding:16px">${esc(e.message)}</div>`;
+  }
+}
+
+function bindInvoiceWiseControls() {
+  if (id('invWiseFilterQ')?.dataset.bound) return;
+  ['invWiseFilterQ','invWiseSort','invWiseOnly'].forEach(elId => {
+    const el = id(elId);
+    if (!el) return;
+    el.dataset.bound = '1';
+    el.addEventListener(elId === 'invWiseFilterQ' ? 'input' : 'change', renderInvoiceWise);
+  });
+  id('invWiseFilterClearBtn')?.addEventListener('click', () => {
+    setVal('invWiseFilterQ', '');
+    const s = id('invWiseSort'); if (s) s.value = 'invoice_desc';
+    const o = id('invWiseOnly'); if (o) o.value = 'invoiced';
+    renderInvoiceWise();
+  });
+  id('invWiseToggleFilterBtn')?.addEventListener('click', () => {
+    id('invWiseFilterBar')?.classList.toggle('hidden');
+  });
+  id('invWiseExportCsvBtn')?.addEventListener('click', exportInvoiceWiseCsv);
+}
+
+function _invWiseFiltered() {
+  const q    = (getVal('invWiseFilterQ') || '').toLowerCase().trim();
+  const sort = getVal('invWiseSort') || 'invoice_desc';
+  const only = getVal('invWiseOnly') || 'invoiced';
+
+  let rows = _invWiseRows.slice();
+  if (only === 'invoiced') rows = rows.filter(w => w.invoiceNumber);
+  if (q) {
+    rows = rows.filter(w =>
+      String(w.invoiceNumber || '').toLowerCase().includes(q) ||
+      String(w.customerName  || '').toLowerCase().includes(q) ||
+      String(w.woNumber      || '').toLowerCase().includes(q));
+  }
+
+  // Invoice numbers are mostly numeric (26224) but some are formatted (S/26-27/00022),
+  // so compare numerically when both sides are numeric and fall back to text otherwise.
+  const invKey = w => String(w.invoiceNumber || '');
+  const cmpInv = (a, b) => {
+    const na = Number(invKey(a)), nb = Number(invKey(b));
+    if (!isNaN(na) && !isNaN(nb) && invKey(a) !== '' && invKey(b) !== '') return na - nb;
+    return invKey(a).localeCompare(invKey(b));
+  };
+  const cmpDate = (a, b) => String(a.invoiceDate || '').localeCompare(String(b.invoiceDate || ''));
+
+  const sorters = {
+    invoice_desc:  (a, b) => cmpInv(b, a),
+    invoice_asc:   (a, b) => cmpInv(a, b),
+    date_desc:     (a, b) => cmpDate(b, a),
+    date_asc:      (a, b) => cmpDate(a, b),
+    customer_asc:  (a, b) => String(a.customerName || '').localeCompare(String(b.customerName || '')),
+  };
+  const chosen = sorters[sort] || sorters.invoice_desc;
+  // Commercial invoices lead within each month; the chosen sort orders them after that
+  return rows.sort((a, b) => (_isCommercial(b) - _isCommercial(a)) || chosen(a, b));
+}
+
+// Month a DL belongs to, taken from its invoice date and falling back to the dispatch date
+// so DLs awaiting an invoice still group somewhere sensible.
+function _invMonthKey(w) {
+  const d = w.invoiceDate || w.woDate || '';
+  return d.length >= 7 ? d.slice(0, 7) : 'unknown';
+}
+
+function _invMonthLabel(key) {
+  if (key === 'unknown') return 'No date';
+  const [y, m] = key.split('-');
+  return new Date(+y, +m - 1, 1).toLocaleString(undefined, { month:'long', year:'numeric' });
+}
+
+function _isCommercial(w) {
+  return /commercial/i.test(w.invoiceType || '');
+}
+
+function renderInvoiceWise() {
+  const content = id('invWiseContent');
+  if (!content) return;
+  const rows = _invWiseFiltered();
+
+  if (!rows.length) {
+    content.innerHTML = '<div style="padding:18px;color:var(--text3)">No dispatch lists match.</div>';
+    return;
+  }
+
+  // Group by month, current month first, then most recent months after it
+  const currentKey = new Date().toISOString().slice(0, 7);
+  const groups = new Map();
+  rows.forEach(w => {
+    const k = _invMonthKey(w);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(w);
+  });
+  const keys = [...groups.keys()].sort((a, b) => {
+    if (a === currentKey) return -1;
+    if (b === currentKey) return 1;
+    if (a === 'unknown') return 1;
+    if (b === 'unknown') return -1;
+    return b.localeCompare(a);
+  });
+
+  // Months the user collapsed stay collapsed while they search and re-sort.
+  window._invWiseOpen = window._invWiseOpen || new Set([keys[0], keys[1]].filter(Boolean));
+  const open = window._invWiseOpen;
+  const q = (getVal('invWiseFilterQ') || '').trim();
+
+  const mode = m => {
+    const v = String(m || '').toUpperCase();
+    if (!v) return '<span class="iw-muted">—</span>';
+    const icon = v.includes('AIR') ? '✈' : v.includes('SEA') ? '🚢' : v.includes('ROAD') ? '🚚' : v.includes('COURIER') ? '📦' : '';
+    return `<span class="iw-mode">${icon ? icon + ' ' : ''}${esc(m)}</span>`;
+  };
+
+  const table = list => `
+    <table class="iw-table">
+      <thead><tr>
+        <th>Invoice</th>
+        <th>Customer</th>
+        <th>Dispatch list</th>
+        <th>Shipment</th>
+        <th>Status</th>
+        <th></th>
+      </tr></thead>
+      <tbody>
+        ${list.map(w => `<tr class="iw-row" data-id="${w.id}">
+          <td>
+            ${w.invoiceNumber ? `<div class="iw-inv${w.invoiceCancelled ? ' inv-struck' : ''}">${esc(w.invoiceNumber)}${invCancelTag(w)}</div>` : '<div class="iw-inv iw-muted">No invoice yet</div>'}
+            <div class="iw-sub">${w.invoiceDate ? formatDate(w.invoiceDate) : ''}${_isCommercial(w)
+              ? ' <span class="iw-tag iw-tag-com">Commercial</span>'
+              : (w.invoiceType ? ` <span class="iw-tag">${esc(w.invoiceType)}</span>` : '')}</div>
+          </td>
+          <td><div class="iw-cust">${esc(w.customerName || '')}</div></td>
+          <td><span class="iw-dl">${esc(w.woNumber)}</span>${w.woDate ? `<div class="iw-sub">${formatDate(w.woDate)}</div>` : ''}</td>
+          <td>${mode(w.shipmentMode)}</td>
+          <td>${statusBadgeHtml(w.status)}</td>
+          <td class="iw-act"><button class="btn btn-outline btn-xs" onclick="event.stopPropagation();openWoDetail(${w.id})">View →</button></td>
+        </tr>`).join('')}
+      </tbody>
+    </table>`;
+
+  const invoiced = rows.filter(w => w.invoiceNumber).length;
+  const commercial = rows.filter(_isCommercial).length;
+  const customers = new Set(rows.map(w => (w.customerName || '').toLowerCase())).size;
+
+  content.innerHTML = `
+    <div class="iw-stats">
+      <div class="iw-stat"><div class="iw-stat-n">${rows.length}</div><div class="iw-stat-l">Dispatch lists</div></div>
+      <div class="iw-stat"><div class="iw-stat-n">${invoiced}</div><div class="iw-stat-l">Invoiced</div></div>
+      <div class="iw-stat"><div class="iw-stat-n">${commercial}</div><div class="iw-stat-l">Commercial</div></div>
+      <div class="iw-stat"><div class="iw-stat-n">${customers}</div><div class="iw-stat-l">Customers</div></div>
+      <div class="iw-stat"><div class="iw-stat-n">${keys.length}</div><div class="iw-stat-l">Months</div></div>
+      <div class="iw-stat-actions">
+        <button class="btn btn-outline btn-xs" id="iwExpandAll">Expand all</button>
+        <button class="btn btn-outline btn-xs" id="iwCollapseAll">Collapse all</button>
+      </div>
+    </div>` +
+    keys.map(k => {
+      const list = groups.get(k);
+      const isOpen = q || open.has(k);
+      const com = list.filter(_isCommercial).length;
+      return `
+      <section class="iw-month ${isOpen ? 'open' : ''}" data-key="${esc(k)}">
+        <button class="iw-month-head" type="button">
+          <span class="iw-caret">▸</span>
+          <span class="iw-month-name">${esc(_invMonthLabel(k))}</span>
+          ${k === currentKey ? '<span class="iw-now">This month</span>' : ''}
+          <span class="iw-month-meta">${list.length} DL${list.length === 1 ? '' : 's'}${com ? ` · ${com} commercial` : ''}</span>
+        </button>
+        ${isOpen ? `<div class="iw-month-body">${table(list)}</div>` : ''}
+      </section>`;
+    }).join('');
+
+  content.querySelectorAll('.iw-month-head').forEach(h => h.onclick = () => {
+    const k = h.parentElement.dataset.key;
+    open.has(k) ? open.delete(k) : open.add(k);
+    renderInvoiceWise();
+  });
+  content.querySelectorAll('.iw-row').forEach(r => r.onclick = () => openWoDetail(Number(r.dataset.id)));
+  id('iwExpandAll').onclick = () => { keys.forEach(k => open.add(k)); renderInvoiceWise(); };
+  id('iwCollapseAll').onclick = () => { open.clear(); renderInvoiceWise(); };
+}
+
+function exportInvoiceWiseCsv() {
+  const rows = _invWiseFiltered();
+  if (!rows.length) { showToast('Nothing to export', 'info'); return; }
+  const head = ['Invoice No.','Invoice Date','Dispatch No.','Customer','Shipment','Status'];
+  const body = rows.map(w => [
+    w.invoiceNumber || '', w.invoiceDate || '', w.woNumber || '',
+    w.customerName || '', w.shipmentMode || '', w.status || '',
+  ]);
+  const csv = [head, ...body]
+    .map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))
+    .join('\n');
+  const blob = new Blob([csv], { type:'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `invoice-wise-${new Date().toISOString().slice(0,10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+// ── REVISION CHANGES ───────────────────────────────────────────────
+// Shows which part lines a revision added, removed or edited, so the reason text
+// is backed by what actually changed in the Excel.
+async function showRevisionChanges(version) {
+  const wo = State.currentWo;
+  if (!wo) return;
+  showModal(`Changes in v${version}`,
+    `<div id="revChangesBody" style="text-align:center;padding:20px;color:var(--text3)">Comparing with v${version - 1}…</div>`,
+    [{ label:'Close', cls:'btn-outline', close:true }]);
+
+  const body = () => id('revChangesBody');
+  try {
+    const res = await api(`/api/workorders/${wo.id}/revisions/${version}/changes`, 'GET');
+    const d = res.data || {};
+    if (!body()) return;
+
+    if (!d.comparable) {
+      body().innerHTML = `<div style="color:var(--text3);padding:10px">${esc(d.note || 'Nothing to compare')}</div>`;
+      return;
+    }
+    if (!d.addedCount && !d.removedCount && !d.changedCount) {
+      body().innerHTML = `<div style="padding:10px">No part lines were added, removed or edited between v${d.fromVersion} and v${d.toVersion}.</div>`;
+      return;
+    }
+
+    const table = (lines, color) => `
+      <div style="overflow-x:auto">
+      <table style="width:100%;border-collapse:collapse;font-size:.8rem;min-width:520px">
+        <thead><tr style="background:var(--surface2)">
+          <th style="padding:5px 8px;text-align:left">Part No.</th>
+          <th style="padding:5px 8px;text-align:right">Qty</th>
+          <th style="padding:5px 8px;text-align:right">Amount</th>
+          <th style="padding:5px 8px;text-align:right">Rate/Pc</th>
+          <th style="padding:5px 8px;text-align:left">PO No.</th>
+          <th style="padding:5px 8px;text-align:left">PO Sr.</th>
+        </tr></thead>
+        <tbody>${lines.map(l => `<tr style="border-bottom:1px solid var(--border)">
+          <td style="padding:5px 8px;color:${color};font-weight:600">${esc(l.partNo || '')}</td>
+          <td style="padding:5px 8px;text-align:right">${l.qty ?? ''}</td>
+          <td style="padding:5px 8px;text-align:right">${l.amount != null ? Number(l.amount).toFixed(2) : ''}</td>
+          <td style="padding:5px 8px;text-align:right">${l.ratePc ? Number(l.ratePc).toFixed(2) : ''}</td>
+          <td style="padding:5px 8px">${esc(l.poNo || '')}</td>
+          <td style="padding:5px 8px">${esc(l.poSrNo || '')}</td>
+        </tr>${l.changes ? `<tr><td colspan="6" style="padding:0 8px 6px;color:var(--amber,#d97706);font-size:.76rem">${esc(l.changes)}</td></tr>` : ''}`).join('')}
+        </tbody>
+      </table></div>`;
+
+    const block = (title, lines, color) => lines.length
+      ? `<div style="margin-bottom:16px">
+           <div style="font-weight:700;font-size:.85rem;margin-bottom:6px;color:${color}">${title} (${lines.length})</div>
+           ${table(lines, color)}
+         </div>` : '';
+
+    body().innerHTML =
+      `<div style="font-size:.82rem;color:var(--text2);margin-bottom:12px">
+         Comparing <strong>v${d.fromVersion}</strong> → <strong>v${d.toVersion}</strong>
+         ${d.removalsOnly ? ' &nbsp;·&nbsp; <span style="color:var(--green,#16a34a)">Removals only — Stock status was left unchanged</span>' : ''}
+       </div>` +
+      block('Parts added', d.added, 'var(--green,#16a34a)') +
+      block('Parts removed', d.removed, 'var(--red,#dc2626)') +
+      block('Parts edited', d.changed, 'var(--amber,#d97706)');
+  } catch (e) {
+    if (body()) body().innerHTML = `<div style="color:var(--red,#dc2626);padding:10px">${esc(e.message)}</div>`;
+  }
+}
+
+// ── INVOICE CHECKLIST ──────────────────────────────────────────────
+// Icons/colours shared by the pre-upload panel and the DL's Invoice Check section.
+const INV_CHECK_STYLE = {
+  PASS: { icon:'✓', color:'var(--green,#16a34a)' },
+  FAIL: { icon:'✕', color:'var(--red,#dc2626)' },
+  SKIP: { icon:'–', color:'var(--text3,#94a3b8)' },
+};
+
+function renderInvoiceChecklistRows(c) {
+  return (c.items || []).map(it => {
+    const st = INV_CHECK_STYLE[it.status] || INV_CHECK_STYLE.SKIP;
+    const detail = it.status === 'SKIP'
+      ? `<span style="color:var(--text3)">${esc(it.note || 'Not checked')}</span>`
+      : `<span>DL: <strong>${esc(it.expected ?? '—')}</strong> &nbsp;·&nbsp; PDF: <strong>${esc(it.found ?? '—')}</strong></span>`;
+    return `<tr>
+      <td style="padding:5px 8px;color:${st.color};font-weight:700;width:22px">${st.icon}</td>
+      <td style="padding:5px 8px;white-space:nowrap">${esc(it.label)}</td>
+      <td style="padding:5px 8px;font-size:.82rem">${detail}
+        ${it.status === 'FAIL' && it.note ? `<div style="font-size:.76rem;color:var(--red,#dc2626)">${esc(it.note)}</div>` : ''}
+        ${it.status === 'PASS' && it.note ? `<div style="font-size:.76rem;color:var(--text3)">${esc(it.note)}</div>` : ''}
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+// Loads the checklist recorded at the last invoice upload and shows it on the DL.
+// A DL whose invoice was uploaded before this feature has nothing recorded, so it
+// offers to run the check against the stored PDF rather than showing nothing.
+async function loadInvoiceCheckSection(woId, wo) {
+  const section = id('invoiceCheckSection');
+  const body    = id('invoiceCheckBody');
+  const summary = id('invoiceCheckSummary');
+  if (!section || !body) return;
+
+  const hasPdf   = !!(wo && wo.pdfFiles && wo.pdfFiles.length);
+  const canCheck = ['INVOICE_CREATOR','GENERAL_MANAGER'].includes(State.user?.role);
+
+  try {
+    const res = await api(`/api/workorders/${woId}/invoice/check`, 'GET');
+    const c = res.data;
+    if (!c) {
+      if (!hasPdf) { section.style.display = 'none'; return; }
+      section.style.display = '';
+      summary.innerHTML = '';
+      body.innerHTML =
+        `<div style="font-size:.85rem;color:var(--text3)">This invoice PDF has not been checked yet.</div>` +
+        (canCheck ? `<button class="btn btn-outline btn-xs" id="runInvoiceCheckBtn" style="margin-top:8px">▶ Check it now</button>` : '');
+      id('runInvoiceCheckBtn')?.addEventListener('click', () => runInvoiceCheckNow(woId, wo));
+      return;
+    }
+    section.style.display = '';
+
+    if (!c.applicable) {
+      summary.innerHTML = '';
+      body.innerHTML = `<div style="font-size:.85rem;color:var(--text3)">${esc(c.note || 'Checklist not applicable')}</div>`;
+      return;
+    }
+    summary.innerHTML = c.allPassed
+      ? `<span style="color:var(--green,#16a34a)">✓ All ${c.passedCount} checks passed</span>`
+      : `<span style="color:var(--red,#dc2626)">✕ ${c.failedCount} of ${c.passedCount + c.failedCount} checks failed</span>`;
+    body.innerHTML =
+      `<table style="width:100%;border-collapse:collapse">${renderInvoiceChecklistRows(c)}</table>` +
+      (c.comparedWithInvoice
+        ? `<div style="font-size:.76rem;color:var(--text3);margin-top:8px">Consignee, buyer and port compared with this party's previous invoice ${esc(c.comparedWithInvoice)}.</div>`
+        : '');
+    // Re-checking is useful after a DL revision changes the figures
+    if (canCheck) {
+      body.insertAdjacentHTML('beforeend',
+        `<button class="btn btn-outline btn-xs" id="runInvoiceCheckBtn" style="margin-top:10px">↻ Re-check</button>`);
+      id('runInvoiceCheckBtn')?.addEventListener('click', () => runInvoiceCheckNow(woId, wo));
+    }
+  } catch (e) {
+    section.style.display = 'none';
+  }
+}
+
+// Runs the checklist against the invoice PDF already stored for this DL.
+async function runInvoiceCheckNow(woId, wo) {
+  const btn = id('runInvoiceCheckBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+  try {
+    const res = await api(`/api/workorders/${woId}/invoice/check/run`, 'POST');
+    const c = res.data || {};
+    showToast(!c.applicable ? (c.note || 'Checklist does not apply to this invoice')
+              : c.allPassed ? `✓ All ${c.passedCount} checks passed`
+                            : `✕ ${c.failedCount} check(s) failed`,
+              !c.applicable ? 'info' : c.allPassed ? 'success' : 'error');
+    await loadInvoiceCheckSection(woId, wo);
+  } catch (e) {
+    showToast(e.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = '▶ Check it now'; }
+  }
+}
+
+// Runs the checklist before an upload. Returns 'OK' to go ahead, or 'WARN' after showing
+// failures the user must confirm. A check that cannot run never blocks the upload.
+async function _checkInvoiceAmountBeforeUpload(woId, file, alertEl) {
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await apiFormData(`/api/workorders/${woId}/invoice/check`, fd, 'POST');
+    const c = res.data || {};
+
+    if (!c.applicable) {
+      showToast(c.note || 'Invoice could not be checked', 'info');
+      return 'OK';
+    }
+    if (c.allPassed) {
+      alertEl.className = 'alert alert-success';
+      alertEl.style.display = 'block';
+      alertEl.innerHTML =
+        `<div style="font-weight:700;margin-bottom:6px">✓ All ${c.passedCount} checks passed</div>
+         <table style="width:100%;border-collapse:collapse">${renderInvoiceChecklistRows(c)}</table>`;
+      showToast(`✓ Invoice matches the DL — ${c.passedCount} checks passed`, 'success');
+      return 'OK';
+    }
+
+    alertEl.className = 'alert alert-error';
+    alertEl.style.display = 'block';
+    alertEl.innerHTML =
+      `<div style="font-weight:700;margin-bottom:6px">⚠ ${c.failedCount} check${c.failedCount === 1 ? '' : 's'} failed</div>
+       <table style="width:100%;border-collapse:collapse">${renderInvoiceChecklistRows(c)}</table>` +
+      (c.comparedWithInvoice
+        ? `<div style="font-size:.76rem;opacity:.85;margin-top:6px">Compared with this party's previous invoice ${esc(c.comparedWithInvoice)}.</div>`
+        : '') +
+      `<div style="font-size:.8rem;margin-top:8px">Click again to upload anyway.</div>`;
+    return 'WARN';
+  } catch (e) {
+    showToast('Invoice check failed — ' + e.message, 'info');
+    return 'OK';
+  }
+}
+
 function showInvoiceModal(wo, isEdit) {
   const today = new Date().toISOString().slice(0,10);
   const existingDate = wo.invoiceDate ? wo.invoiceDate : today;
@@ -1775,6 +2593,11 @@ function showInvoiceModal(wo, isEdit) {
     { label:'Cancel', cls:'btn-outline', close:true }
   ]);
   setupFileDrop('invPdfDropZone', 'invPdfFile', 'invPdfFileName', ['.pdf']);
+  // A different PDF must be re-checked, so drop any previous "upload anyway" acknowledgement
+  id('invPdfFile')?.addEventListener('change', () => {
+    const b = id('saveInvoiceBtn');
+    if (b) { delete b.dataset.amtAck; b.textContent = isEdit ? 'Update Invoice' : 'Mark Invoice Done'; }
+  });
 
   id('saveInvoiceBtn')?.addEventListener('click', async () => {
     const invoiceNumber = id('invoiceNumberInput').value.trim();
@@ -1784,6 +2607,17 @@ function showInvoiceModal(wo, isEdit) {
     if (!invoiceNumber) { showAlert(alertEl, 'Invoice number is required.', 'error'); return; }
     if (!invoiceDate)   { showAlert(alertEl, 'Invoice date is required.', 'error'); return; }
     const btn = id('saveInvoiceBtn');
+    const normalLabel = isEdit ? 'Update Invoice' : 'Mark Invoice Done';
+
+    // Cross-check the PDF total against the DL before saving; a mismatch needs a second click
+    if (pdfFile && !btn.dataset.amtAck) {
+      btn.disabled = true; btn.textContent = 'Checking amount…';
+      const verdict = await _checkInvoiceAmountBeforeUpload(wo.id, pdfFile, alertEl);
+      btn.disabled = false;
+      if (verdict === 'WARN') { btn.dataset.amtAck = '1'; btn.textContent = 'Upload Anyway'; return; }
+      btn.textContent = normalLabel;
+    }
+
     btn.disabled = true; btn.textContent = 'Saving…';
     try {
       const formData = new FormData();
@@ -2051,10 +2885,25 @@ function showUploadPdfModal(wo) {
     { label:'Cancel', cls:'btn-outline', close:true }
   ]);
   setupFileDrop('pdfDropZone2', 'pdfFileInput', 'pdfFileName2', ['.pdf']);
+  // A different PDF must be re-checked, so drop any previous "upload anyway" acknowledgement
+  id('pdfFileInput')?.addEventListener('change', () => {
+    const b = id('submitPdfBtn');
+    if (b) { delete b.dataset.amtAck; b.textContent = 'Upload PDF'; }
+  });
   id('submitPdfBtn')?.addEventListener('click', async () => {
     const file = id('pdfFileInput').files[0];
     if (!file) { showAlert(id('pdfAlert'), 'Please select a PDF.', 'error'); return; }
     const btn = id('submitPdfBtn');
+
+    // Cross-check the PDF total against the DL before uploading; a mismatch needs a second click
+    if (!btn.dataset.amtAck) {
+      btn.disabled = true; btn.textContent = 'Checking amount…';
+      const verdict = await _checkInvoiceAmountBeforeUpload(wo.id, file, id('pdfAlert'));
+      btn.disabled = false;
+      if (verdict === 'WARN') { btn.dataset.amtAck = '1'; btn.textContent = 'Upload Anyway'; return; }
+      btn.textContent = 'Upload PDF';
+    }
+
     btn.disabled = true; btn.textContent = 'Uploading…';
     try {
       const formData = new FormData();
@@ -2219,6 +3068,7 @@ const NOTIF_ICONS = {
   READY_FOR_DISPATCH_REVERT: '↩️',
   COLLECTION_DONE:           '✅',
   COLLECTION_REVERT:         '↩️',
+  INVOICE_MAIL:              '✉️',
   NOTE_ADDED:                '📝',
 };
 
@@ -2235,7 +3085,8 @@ const NOTIF_TITLES = {
   READY_FOR_DISPATCH_REVERT: 'Ready For Dispatch Reverted',
   COLLECTION_DONE:           'Collection Done',
   COLLECTION_REVERT:         'Collection Reverted',
-  INVOICE_ISSUE:             'Invoice Issue Reported',
+  INVOICE_MAIL:              'Invoice Mail',
+  INVOICE_ISSUE:            'Invoice Issue Reported',
   NOTE_ADDED:                'Note Added',
 };
 
@@ -2407,7 +3258,7 @@ function connectSSE() {
   ['DISPATCH_CREATED','DISPATCH_REVISED','STOCK_DONE','STOCK_REVERT',
    'PACKAGING_DONE','PACKAGING_REVERT','INVOICE_DONE','INVOICE_REVERT',
    'READY_FOR_DISPATCH_DONE','READY_FOR_DISPATCH_REVERT',
-   'COLLECTION_DONE','COLLECTION_REVERT','INVOICE_ISSUE','NOTE_ADDED'].forEach(eventType => {
+   'COLLECTION_DONE','COLLECTION_REVERT','INVOICE_MAIL','INVOICE_ISSUE','NOTE_ADDED'].forEach(eventType => {
     evtSrc.addEventListener(eventType, (e) => {
       try {
         const payload = JSON.parse(e.data);
@@ -3288,11 +4139,12 @@ async function viewExcelInvoice(fileId, fileName) {
       if (amtSpan) amtSpan.textContent = grandTotal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
     }
 
-    const totalBadge = grandTotal !== null
-      ? `<div style="text-align:right;font-size:.85rem;font-weight:700;margin-bottom:8px;color:var(--text)">
-           Total DESP. AMT.: <span style="color:var(--green,#38a169)">${grandTotal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</span>
-         </div>`
-      : '';
+    const totalBadge = `<div style="text-align:right;font-size:.85rem;font-weight:700;margin-bottom:8px;color:var(--text)">
+        No. of Parts: <span style="color:var(--blue-600,#2563eb)">${invoiceRows.length}</span>
+        ${grandTotal !== null
+          ? `&nbsp;·&nbsp; Total DESP. AMT.: <span style="color:var(--green,#38a169)">${grandTotal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</span>`
+          : ''}
+      </div>`;
 
     id('invViewBody').innerHTML = `
       ${totalBadge}
@@ -3419,7 +4271,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // ── USER MANAGEMENT ────────────────────────────────────────────────
-const ALL_ROLES = ['ADMIN','GENERAL_MANAGER','STORE','INVOICE_CREATOR','SALES_EXECUTIVE','GUEST','LOGISTIC'];
+const ALL_ROLES = ['ADMIN','GENERAL_MANAGER','STORE','INVOICE_CREATOR','SALES_EXECUTIVE','GUEST','LOGISTIC','ACCOUNTANT'];
 
 async function loadUserManagement() {
   const tbody = id('userTableBody');
@@ -3813,10 +4665,56 @@ function injectTallyFloatBtn(wo) {
   btn.onmouseleave = () => btn.style.opacity = '1';
   btn.onclick = () => openTallyModal(wo);
   document.body.appendChild(btn);
+  _syncFloatingActionClass();
 }
 
 function removeTallyFloatBtn() {
   id('tallyFloatBtn')?.remove();
+  _syncFloatingActionClass();
+}
+
+// Toasts occupy the same bottom-right corner, so flag the body while a floating
+// action is on screen and let the stylesheet lift the toasts clear of it.
+function _syncFloatingActionClass() {
+  const present = !!(id('tallyFloatBtn') || id('tallyGeneratedBadge'));
+  document.body.classList.toggle('has-floating-action', present);
+}
+
+// Replaces the floating Create Invoice button once the invoice has been
+// generated for this DL. Click to edit the (still-editable) invoice number.
+function injectTallyGeneratedBadge(wo) {
+  const badge = document.createElement('button');
+  badge.id = 'tallyGeneratedBadge';
+  badge.type = 'button';
+  badge.innerHTML = `✓ Invoice generated with invoice number <strong>${esc(wo.invoiceNumber)}</strong>`;
+  badge.title = 'Click to edit the invoice number';
+  badge.style.cssText = [
+    'position:fixed',
+    'bottom:32px',
+    'right:32px',
+    'z-index:2000',
+    'background:#15803d',
+    'color:#fff',
+    'border:none',
+    'border-radius:10px',
+    'padding:13px 22px',
+    'font-size:13px',
+    'font-weight:600',
+    'cursor:pointer',
+    'box-shadow:0 4px 16px rgba(0,0,0,0.35)',
+    'letter-spacing:.2px',
+    'transition:opacity .15s',
+  ].join(';');
+  badge.onmouseenter = () => badge.style.opacity = '.85';
+  badge.onmouseleave = () => badge.style.opacity = '1';
+  badge.onclick = () => showInvoiceModal(wo, true);
+  document.body.appendChild(badge);
+  _syncFloatingActionClass();
+}
+
+function removeTallyGeneratedBadge() {
+  id('tallyGeneratedBadge')?.remove();
+  _syncFloatingActionClass();
 }
 
 async function openTallyModal(wo) {
@@ -3856,6 +4754,8 @@ async function openTallyModal(wo) {
 
     // Populate Step 2 fields
     setVal('tallyVoucherNo', d.nextVoucherNo || '');
+    warnIfInvoiceNumberTaken();
+    id('tallyVoucherNo')?.addEventListener('change', warnIfInvoiceNumberTaken);
     setVal('tallyVoucherDate', new Date().toISOString().slice(0, 10).replace(/-/g, ''));
     setVal('tallyPartyName', d.partyTally || '');
     setVal('tallyPartyCountry', d.partyCountry || '');
@@ -3963,6 +4863,9 @@ function renderTallyParts() {
   const tbody = id('tallyPartsTbody');
   if (!tbody) return;
 
+  // Remember each part's Excel value once, so edited part numbers can be flagged
+  State.tallyParts.forEach(p => { if (p.origPartNo === undefined) p.origPartNo = p.partNo; });
+
   const active  = State.tallyParts.filter(p => !p.deleted);
   const deleted = State.tallyParts.filter(p =>  p.deleted);
 
@@ -3974,10 +4877,15 @@ function renderTallyParts() {
 
   const activeRows = active.map(p => {
     const oi = State.tallyParts.indexOf(p);
+    const edited = p.partNo !== p.origPartNo;
     return `<tr style="border-bottom:1px solid var(--border,#e5e7eb)">
       <td style="padding:4px 8px;text-align:center"><input type="checkbox" class="tally-part-cb" data-idx="${oi}"></td>
       <td style="padding:4px 6px;color:var(--text3);font-size:11px">${p.row}</td>
-      <td style="padding:4px 8px;font-weight:500">${esc(p.partNo)}</td>
+      <td style="padding:3px 6px">
+        <input type="text" class="tally-partno-input${edited ? ' edited' : ''}" value="${esc(p.partNo)}"
+          oninput="updateTallyPartNo(${oi}, this.value, this)"
+          title="${edited ? 'Edited — Excel had: ' + esc(p.origPartNo) : 'Editable — this exact value is sent to Tally'}">
+      </td>
       <td style="padding:4px 6px;text-align:right">${p.qty}</td>
       <td style="padding:4px 8px;text-align:right">${p.amount.toFixed(2)}</td>
       <td style="padding:4px 8px;color:var(--text3);font-size:12px">${esc(p.poNo || '')}</td>
@@ -4013,6 +4921,21 @@ function renderTallyParts() {
 
   tbody.innerHTML = activeRows + deletedRows;
   updateTallyStats();
+}
+
+// Part numbers from the customer's Excel sometimes carry a prefix/suffix that
+// Tally rejects, so they're editable here. Updates state in place without a
+// re-render, otherwise the field would lose focus on every keystroke.
+function updateTallyPartNo(originalIdx, value, inputEl) {
+  const p = State.tallyParts[originalIdx];
+  if (!p) return;
+  p.partNo = value.trim();
+  const edited = p.partNo !== p.origPartNo;
+  if (inputEl) {
+    inputEl.classList.toggle('edited', edited);
+    inputEl.title = edited ? 'Edited — Excel had: ' + p.origPartNo
+                           : 'Editable — this exact value is sent to Tally';
+  }
 }
 
 function deleteTallyPart(originalIdx) {
@@ -4275,6 +5198,8 @@ async function saveNewParty() {
 
   try {
     await api('/api/tally/create-party', 'POST', {
+      // Sent so the party is filed under this DL's customer name and auto-fills next time
+      workOrderId: State.tallyWoId,
       partyName,
       currency: getVal('npCurrency') || 'DOLLAR',
       country: getVal('npCountry').trim(),
@@ -4461,10 +5386,37 @@ function showTallyResult(text, ok) {
   box.textContent = text;
 }
 
+// A repeated invoice number usually means the running count has slipped behind a voucher raised
+// in Tally by hand, and Tally then rejects the import with an exception that explains nothing.
+// It is not always a mistake though - a voucher deleted in Tally frees its number to be used
+// again - so this only ever warns, and never stops the send.
+async function warnIfInvoiceNumberTaken() {
+  const number = getVal('tallyVoucherNo');
+  const box = id('tallyVoucherWarn');
+  if (box) box.remove();
+  if (!number) return null;
+  try {
+    const q = `number=${encodeURIComponent(number)}` + (State.tallyWoId ? `&excludeId=${State.tallyWoId}` : '');
+    const res = await api(`/api/workorders/invoice-number/in-use?${q}`, 'GET');
+    if (!res.data?.inUse) return null;
+    const input = id('tallyVoucherNo');
+    if (input) input.insertAdjacentHTML('afterend',
+      `<div id="tallyVoucherWarn" style="color:var(--red,#dc2626);font-size:.78rem;margin-top:4px;font-weight:600">
+         ⚠ ${esc(res.data.message)} — check this is intended before sending
+       </div>`);
+    return res.data.message;
+  } catch (e) {
+    return null;                       // never block the send on a failed check
+  }
+}
+
 async function sendTallyInvoice() {
   const req = collectTallyRequest();
   if (!req.parts.length) { showToast('No parts to send', 'error'); return; }
   if (!req.voucherNumber) { showToast('Voucher number is required', 'error'); return; }
+
+  const taken = await warnIfInvoiceNumberTaken();
+  if (taken) showToast(taken + ' — sending anyway', 'info');
 
   showTallyResult('Sending to Tally...', true);
 
@@ -4472,13 +5424,27 @@ async function sendTallyInvoice() {
     const res = await api('/api/tally/send', 'POST', req);
     const d = res.data;
     const ok = d.status === 'CREATED' || d.status === 'ALTERED';
+    const warn = d.warning ? `\n⚠ ${d.warning}` : '';
     showTallyResult(
       ok
-        ? `✓ Invoice ${d.status} in Tally (Voucher: ${req.voucherNumber})`
-        : `✗ Tally responded: ${d.status}\n${d.tallyResponse || ''}`,
+        ? `✓ Invoice ${d.status} in Tally (Voucher: ${req.voucherNumber})${warn}`
+        : `✗ Tally responded: ${d.status}${warn}\n${d.tallyResponse || ''}`,
       ok
     );
     showToast(ok ? `Invoice ${req.voucherNumber} sent to Tally` : 'Tally returned: ' + d.status, ok ? 'success' : 'error');
+
+    if (ok && State.tallyWoId) {
+      try {
+        const vd = req.voucherDate || '';
+        const invoiceDate = vd.length === 8 ? `${vd.slice(0,4)}-${vd.slice(4,6)}-${vd.slice(6,8)}` : new Date().toISOString().slice(0,10);
+        const formData = new FormData();
+        formData.append('data', new Blob([JSON.stringify({ invoiceNumber: req.voucherNumber, invoiceDate })], { type:'application/json' }));
+        const invRes = await apiFormData(`/api/workorders/${State.tallyWoId}/invoice`, formData, 'PUT');
+        applyWoDetailUpdate(State.tallyWoId, invRes.data);
+      } catch (e2) {
+        showToast('Invoice sent to Tally, but saving the invoice number failed: ' + e2.message, 'error');
+      }
+    }
   } catch (e) {
     showTallyResult('✗ ' + e.message, false);
     showToast('Send failed: ' + e.message, 'error');
@@ -4522,9 +5488,12 @@ async function createTallyFoldersLocal() {
   const mode  = (req.airSea || 'AIR').toUpperCase();
   const base  = `${req.voucherNumber} ${party} ${mode}`;
   const folderName = `INV ${base}`;
+  // Multi-box DLs get a real packing list later via the separate Packing
+  // Details upload step — a blank placeholder here would just be wrong.
+  const isMultiBox = State.tallyCurrentWo?.packingType === 'MORE_THAN_ONE_BOX';
   const pdfNames = [
     `INV ${base}.pdf`,
-    `PACKAGING LIST INV ${base}.pdf`,
+    ...(isMultiBox ? [] : [`PACKAGING LIST INV ${base}.pdf`]),
     `TAX INV ${base}.pdf`,
   ];
 

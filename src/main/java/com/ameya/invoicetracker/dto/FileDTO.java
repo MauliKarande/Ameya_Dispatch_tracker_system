@@ -13,4 +13,9 @@ public class FileDTO {
     private String downloadUrl;
     private Double amountTotal;
     private boolean amountVerified;
+    // set on PO-wise split invoices only
+    private Long parentFileId;
+    private String splitSuffix;
+    private String splitPoNumber;
+    private Double splitAmount;
 }

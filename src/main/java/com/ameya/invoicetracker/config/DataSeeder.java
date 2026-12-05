@@ -46,6 +46,9 @@ public class DataSeeder implements CommandLineRunner {
         // ── LOGISTIC ──────────────────────────────────────────────────────────
         upsertLogisticUser("sanjay.khutwad", "Sanjay Khutwad", "123456");
 
+        // ── ACCOUNTANT ────────────────────────────────────────────────────────
+        seedUser("accountant", "Accounts", User.Role.ACCOUNTANT, "Accounts@123");
+
         // ── CUSTOMERS ─────────────────────────────────────────────────────────
         List<String> customers = List.of(
             "TRILLIUM Flow Technologies France SAS",
