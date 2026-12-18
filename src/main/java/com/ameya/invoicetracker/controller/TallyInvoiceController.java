@@ -160,6 +160,8 @@ public class TallyInvoiceController {
         else if (tallyResponse.contains("<ALTERED>1</ALTERED>")) status = "ALTERED";
         else if (tallyResponse.startsWith("ERROR:")) status = "CONNECTION_ERROR";
         else if (tallyResponse.contains("LINEERROR")) status = "LINE_ERROR";
+        // Tally rejected the voucher without saying why (e.g. totals not balancing); see tally.imp.
+        else if (tallyResponse.matches("(?s).*<EXCEPTIONS>[1-9]\\d*</EXCEPTIONS>.*")) status = "TALLY_EXCEPTION";
         else status = "UNKNOWN";
 
         if (("CREATED".equals(status) || "ALTERED".equals(status)) && req.getWorkOrderId() != null) {

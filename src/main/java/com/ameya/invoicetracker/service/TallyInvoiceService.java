@@ -294,10 +294,27 @@ public class TallyInvoiceService {
     private static final Pattern DUE_RX = Pattern.compile("<ORDERDUEDATE\\s+JD=\"(\\d+)\"\\s+P=\"([^\"]*)\">");
     private static final Pattern NUM_RX = Pattern.compile("-?[0-9]+(?:\\.[0-9]+)?");
 
-    /** Runs a TDL collection export of the party's vouchers that pass {@code filter}. */
-    private String exportPartyVouchers(String partyName, String filter, String tallyServerOverride) throws Exception {
+    /**
+     * The voucher types that hold real customer orders. Tally's $$IsSalesOrder is also true for
+     * ENQUIRY, QUOTATIONS and Proforma Invoice, which must never be invoiced against.
+     */
+    @Value("${app.tally.order-voucher-types:ORDER CONFERMATION,Opening Sales Order,Sales Order}")
+    private String orderVoucherTypes;
+
+    /**
+     * Exports the vouchers under one Tally index ({@code collectionType} "Vouchers : VoucherType"
+     * or "Vouchers : Ledger", {@code childOf} the type or ledger name) that pass {@code filter},
+     * dated from {@code fromYmd} (yyyyMMdd; blank = two years back).
+     * <p>
+     * Tally answers one request at a time and the people using it wait meanwhile, so this must stay
+     * cheap. Walking every voucher in the company (TYPE Voucher) took 30-70 s for Trillium and made
+     * Tally look hung on 18-12-2026; going through an index takes about a second.
+     */
+    private String exportIndexedVouchers(String collectionType, String childOf, String filter, String fromYmd,
+                                         String tallyServerOverride) throws Exception {
         java.time.LocalDate today = java.time.LocalDate.now();
-        String from = today.minusYears(2).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        String from = nvl(fromYmd).matches("\\d{8}") ? fromYmd
+                : today.minusYears(2).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
         String to   = today.plusYears(1).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
         String xml = String.format("""
                 <ENVELOPE>
@@ -310,14 +327,16 @@ public class TallyInvoiceService {
                   </STATICVARIABLES>
                   <TDL><TDLMESSAGE>
                    <COLLECTION NAME="AmeyaPartyVch" ISMODIFY="No">
-                    <TYPE>Voucher</TYPE>
+                    <TYPE>%s</TYPE>
+                    <CHILDOF>"%s"</CHILDOF>
                     <FETCH>VoucherNumber, Date, PartyLedgerName, VoucherTypeName, Reference, AllInventoryEntries.*, AllInventoryEntries.BatchAllocations.*</FETCH>
                     <FILTER>AmeyaPartyVchFilter</FILTER>
                    </COLLECTION>
-                   <SYSTEM TYPE="Formulae" NAME="AmeyaPartyVchFilter">%s AND $PartyLedgerName = "%s"</SYSTEM>
+                   %s
                   </TDLMESSAGE></TDL>
                  </DESC></BODY>
-                </ENVELOPE>""", escXml(companyName), from, to, filter, escXml(partyName).replace("\"", ""));
+                </ENVELOPE>""", escXml(companyName), from, to, collectionType,
+                escXml(childOf).replace("\"", ""), filter);
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
         HttpRequest httpReq = HttpRequest.newBuilder()
                 .uri(URI.create(resolveTallyUrl(tallyServerOverride)))
@@ -331,13 +350,30 @@ public class TallyInvoiceService {
      * Every Sales Order line Tally holds for the party, with the quantity already invoiced against it
      * (by the party's sales vouchers) taken off. Null when Tally cannot be read.
      */
-    public List<OrderLine> fetchOpenOrderLines(String partyName, String tallyServerOverride) {
+    public List<OrderLine> fetchOpenOrderLines(String partyName, Collection<String> poNumbers,
+                                               String tallyServerOverride) {
+        // A Sales Order's Reference is its PO number (checked on all 223 Trillium orders), so only
+        // the orders for this DL's POs are asked for. "Starting With" also catches "859106 REV 2".
+        List<String> pos = poNumbers.stream().map(TallyInvoiceService::nvl).filter(s -> !s.isEmpty())
+                .map(s -> s.replace("\"", "")).distinct().toList();
+        if (pos.isEmpty()) return List.of();
+        String party = escXml(partyName).replace("\"", "");
+        String orderFilter = "<SYSTEM TYPE=\"Formulae\" NAME=\"AmeyaPartyVchFilter\">$PartyLedgerName = \"" + party
+                + "\" AND " + pos.stream().map(p -> "$Reference Starting With \"" + escXml(p) + "\"")
+                        .collect(java.util.stream.Collectors.joining(" OR ", "(", ")")) + "</SYSTEM>";
         try {
-            String orders = exportPartyVouchers(partyName, "$$IsSalesOrder:$VoucherTypeName", tallyServerOverride);
+            StringBuilder orders = new StringBuilder();
+            for (String type : orderVoucherTypes.split(",")) {
+                if (type.isBlank()) continue;
+                orders.append(exportIndexedVouchers("Vouchers : VoucherType", type.strip(), orderFilter, "", tallyServerOverride));
+            }
             List<OrderLine> out = new ArrayList<>();
+            String earliest = "";
             Matcher vm = VOUCHER_RX.matcher(orders);
             while (vm.find()) {
                 String v = vm.group();
+                String vchDate = tagText(v, "DATE");
+                if (vchDate.matches("\\d{8}") && (earliest.isEmpty() || vchDate.compareTo(earliest) < 0)) earliest = vchDate;
                 String vchNo = unescapeXml(tagText(v, "VOUCHERNUMBER"));
                 String reference = unescapeXml(tagText(v, "REFERENCE"));
                 String oaDate = tagText(INV_RX.matcher(v).replaceAll(""), "UDF:AMSOOADTSTO");
@@ -358,8 +394,17 @@ public class TallyInvoiceService {
                             jd, due, od, firstNumber(tagText(l, "ACTUALQTY")), firstNumber(tagText(l, "RATE"))));
                 }
             }
-            // Take off what the party's invoices already cleared, batch by batch.
-            String invoices = exportPartyVouchers(partyName, "$$IsSales:$VoucherTypeName", tallyServerOverride);
+            if (out.isEmpty()) return out;
+            // Take off what the party's invoices already cleared, batch by batch. Nothing can be
+            // invoiced against an order before the order exists, so start at the oldest one.
+            // Only invoices with a batch against one of these POs are sent back.
+            String invoiceFilter = "<SYSTEM TYPE=\"Formulae\" NAME=\"AmeyaPartyVchFilter\">$$IsSales:$VoucherTypeName"
+                    + " AND $$FilterCount:AllInventoryEntries:AmeyaInvHasPO > 0</SYSTEM>"
+                    + "<SYSTEM TYPE=\"Formulae\" NAME=\"AmeyaInvHasPO\">$$FilterCount:BatchAllocations:AmeyaBatchIsPO > 0</SYSTEM>"
+                    + "<SYSTEM TYPE=\"Formulae\" NAME=\"AmeyaBatchIsPO\">"
+                    + pos.stream().map(p -> "$OrderNo Starting With \"" + escXml(p) + "\"")
+                            .collect(java.util.stream.Collectors.joining(" OR ")) + "</SYSTEM>";
+            String invoices = exportIndexedVouchers("Vouchers : Ledger", partyName, invoiceFilter, earliest, tallyServerOverride);
             Map<String, Double> invoiced = new HashMap<>();
             Matcher sv = VOUCHER_RX.matcher(invoices);
             while (sv.find()) {
@@ -385,7 +430,7 @@ public class TallyInvoiceService {
                 o.remaining -= take;
                 invoiced.put(o.key(), done - take);
             }
-            log.info("Read {} Sales Order lines from Tally for '{}'", out.size(), partyName);
+            log.info("Read {} Sales Order lines from Tally for '{}' (POs {})", out.size(), partyName, pos);
             return out;
         } catch (Exception e) {
             log.warn("Sales Order fetch failed for '{}': {}", partyName, e.getMessage());
@@ -404,7 +449,10 @@ public class TallyInvoiceService {
     public List<String> linkSalesOrders(TallyCreateRequest req) {
         List<String> report = new ArrayList<>();
         if (req.getParts() == null || req.getParts().isEmpty()) return report;
-        List<OrderLine> lines = fetchOpenOrderLines(req.getPartyTally(), req.getTallyServer());
+        long t0 = System.currentTimeMillis();
+        List<OrderLine> lines = fetchOpenOrderLines(req.getPartyTally(),
+                req.getParts().stream().map(TallyPartDTO::getPoNo).toList(), req.getTallyServer());
+        log.info("Sales Order lookup took {} ms", System.currentTimeMillis() - t0);
         if (lines == null) { report.add("NOT LINKED: could not read Sales Orders from Tally - invoice sent without order links."); return report; }
         if (lines.isEmpty()) { report.add("NOT LINKED: no Sales Orders in Tally for " + req.getPartyTally() + " - invoice sent without order links."); return report; }
         for (TallyPartDTO p : req.getParts()) {
@@ -413,6 +461,12 @@ public class TallyInvoiceService {
             String label = p.getPartNo() + " (PO " + (po.isEmpty() ? "-" : po) + (sr.isEmpty() ? "" : "/" + sr) + ")";
             List<OrderLine> samePo = lines.stream().filter(l -> samePo(l.orderNo, po)).toList();
             List<OrderLine> hits = samePo.stream().filter(l -> partMatches(l, part)).toList();
+            // The order's part number may carry a revision the DL leaves off ("I1002507DC A" on the
+            // order, "I1002507DC" on the DL) - accept either being the start of the other.
+            if (hits.isEmpty()) hits = samePo.stream().filter(l -> partStartsLike(l, part)).toList();
+            // Last resort: the PO line number on the order line matches the DL's.
+            if (hits.isEmpty() && !sr.isEmpty())
+                hits = samePo.stream().filter(l -> sr.equals(nvl(l.srNo))).toList();
             if (!sr.isEmpty()) {
                 List<OrderLine> bySr = hits.stream().filter(l -> sr.equals(nvl(l.srNo))).toList();
                 if (!bySr.isEmpty()) hits = bySr;
@@ -456,6 +510,12 @@ public class TallyInvoiceService {
         for (String chunk : drawingFromItem(l.stockItem).toUpperCase().split("[^A-Z0-9]+"))
             if (chunk.length() > best.length()) best = chunk;
         return best.length() >= 5 && normPartNo.contains(best);
+    }
+
+    private static boolean partStartsLike(OrderLine l, String normPartNo) {
+        String cust = normPart(l.custPartNo);
+        if (cust.length() < 5 || normPartNo.length() < 5) return false;
+        return cust.startsWith(normPartNo) || normPartNo.startsWith(cust);
     }
 
     /** "083 2-204256659-02 060 R" -> "2-204256659-02": the item name minus its code and suffix tokens. */
@@ -510,8 +570,7 @@ public class TallyInvoiceService {
         String rawCurr = req.getCurrency() != null ? req.getCurrency().strip() : "DOLLAR";
         double tf = req.getParts().stream().mapToDouble(TallyPartDTO::getAmount).sum();
         tf = round2(tf);
-        double ti = round2(tf * ex);
-        return new InvoiceTotals(rawCurr, ex, tf, ti);
+        return new InvoiceTotals(rawCurr, ex, tf, inrTotal(req.getParts(), ex));
     }
 
     // ── Ping Tally server ─────────────────────────────────────────────────
@@ -695,7 +754,7 @@ public class TallyInvoiceService {
 
         double tf = parts.stream().mapToDouble(TallyPartDTO::getAmount).sum();
         tf = round2(tf);
-        double ti = round2(tf * ex);
+        double ti = inrTotal(parts, ex);
 
         // Sulzer / Valve HSN logic
         boolean isSulzer = party.toUpperCase().startsWith("SULZER");
@@ -1093,6 +1152,18 @@ public class TallyInvoiceService {
     private static String nvl(String s) { return s == null ? "" : s.strip(); }
 
     private static double round2(double v) { return Math.round(v * 100.0) / 100.0; }
+
+    /**
+     * The invoice's Rupee total: the sum of each line's rounded Rupee amount, exactly as the lines
+     * are sent. Rounding the foreign total once instead (round2(tf * ex)) can be a paisa off the
+     * lines, and Tally then rejects an order-linked voucher outright as unbalanced - DL-2026-0312
+     * (Trillium, 15 lines) was 0.01 out on 18-12-2026 and failed with "Exceptions: 1".
+     */
+    private static double inrTotal(List<TallyPartDTO> parts, double ex) {
+        long paise = 0;
+        for (TallyPartDTO p : parts) paise += Math.round(round2(p.getAmount() * ex) * 100.0);
+        return paise / 100.0;
+    }
 
     private static byte[] blankPdfBytes() {
         return ("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
