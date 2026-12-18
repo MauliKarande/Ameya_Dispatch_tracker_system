@@ -148,6 +148,12 @@ public class TallyInvoiceController {
         String clash = invoiceNumberClash(req.getVoucherNumber(), req.getWorkOrderId());
         if (clash != null) log.info("Sending invoice {} though {}", req.getVoucherNumber(), clash);
 
+        // Every part is matched to its open line on the customer's Sales Order in Tally first, so
+        // the invoice goes in against the order (as Accounts' hand-made invoices do).
+        List<String> orderLinks = tallyService.linkSalesOrders(req);
+        long linkedCount = orderLinks.stream().filter(s -> s.startsWith("Linked:")).count();
+        log.info("Invoice {}: {} of {} parts linked to Sales Orders", req.getVoucherNumber(), linkedCount, req.getParts().size());
+
         String tallyResponse = tallyService.sendToTally(req);
         String status;
         if (tallyResponse.contains("<CREATED>1</CREATED>")) status = "CREATED";
@@ -175,6 +181,8 @@ public class TallyInvoiceController {
         Map<String, String> result = new HashMap<>();
         result.put("status", status);
         if (clash != null) result.put("warning", clash);
+        result.put("orderLinkSummary", linkedCount + " of " + req.getParts().size() + " parts linked to Sales Orders in Tally");
+        result.put("orderLinks", String.join("\n", orderLinks));
         result.put("tallyResponse", tallyResponse.length() > 1000
                 ? tallyResponse.substring(0, 1000) : tallyResponse);
         return ResponseEntity.ok(ApiResponse.ok(result));

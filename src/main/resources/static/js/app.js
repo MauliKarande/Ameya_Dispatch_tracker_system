@@ -5425,10 +5425,12 @@ async function sendTallyInvoice() {
     const d = res.data;
     const ok = d.status === 'CREATED' || d.status === 'ALTERED';
     const warn = d.warning ? `\n⚠ ${d.warning}` : '';
+    // Which parts went in against their Sales Order line in Tally, and which did not.
+    const links = d.orderLinkSummary ? `\n\n${d.orderLinkSummary}:\n${d.orderLinks || ''}` : '';
     showTallyResult(
       ok
-        ? `✓ Invoice ${d.status} in Tally (Voucher: ${req.voucherNumber})${warn}`
-        : `✗ Tally responded: ${d.status}${warn}\n${d.tallyResponse || ''}`,
+        ? `✓ Invoice ${d.status} in Tally (Voucher: ${req.voucherNumber})${warn}${links}`
+        : `✗ Tally responded: ${d.status}${warn}\n${d.tallyResponse || ''}${links}`,
       ok
     );
     showToast(ok ? `Invoice ${req.voucherNumber} sent to Tally` : 'Tally returned: ' + d.status, ok ? 'success' : 'error');

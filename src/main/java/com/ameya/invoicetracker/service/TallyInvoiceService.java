@@ -94,18 +94,40 @@ public class TallyInvoiceService {
                 RS.getBytes(StandardCharsets.UTF_8).length);
         log.info("Full outgoing XML:\n{}", xml);
 
+        // An invoice with lines linked to Sales Orders goes as UTF-16 (with BOM), the way Tally
+        // exports vouchers itself. Sent as UTF-8, Tally reads the Rupee sign in the amount strings
+        // through its Windows codepage; plain lines survive that, but order-linked lines come in
+        // with every amount at 0.00 (proven on 18-12-2026: the same XML as "test po 4" in UTF-8
+        // zeroed, as "test po 5" in UTF-16 kept every amount). Unlinked invoices keep the
+        // long-proven UTF-8 path untouched.
+        boolean anyLinked = parts.stream().anyMatch(p -> !nvl(p.getOrderNo()).isEmpty());
+        String contentType = "application/xml; charset=UTF-8";
+        byte[] payload = xml.getBytes(StandardCharsets.UTF_8);
+        if (anyLinked) {
+            String x16 = xml.replaceFirst("^\\s*<\\?xml[^>]*\\?>\\s*", "").replace("\r\n", "\n").replace("\n", "\r\n");
+            byte[] le = x16.getBytes(StandardCharsets.UTF_16LE);
+            payload = new byte[le.length + 2];
+            payload[0] = (byte) 0xFF; payload[1] = (byte) 0xFE;
+            System.arraycopy(le, 0, payload, 2, le.length);
+            contentType = "text/xml; charset=UTF-16";
+        }
+        log.info("Sending as {} ({} of {} lines linked to Sales Orders)",
+                anyLinked ? "UTF-16" : "UTF-8", parts.stream().filter(p -> !nvl(p.getOrderNo()).isEmpty()).count(), parts.size());
+
         try {
             HttpClient client = HttpClient.newBuilder()
                     .connectTimeout(Duration.ofSeconds(15)).build();
             HttpRequest httpReq = HttpRequest.newBuilder()
                     .uri(URI.create(url))
-                    .header("Content-Type", "application/xml; charset=UTF-8")
-                    .POST(HttpRequest.BodyPublishers.ofString(xml, StandardCharsets.UTF_8))
+                    .header("Content-Type", contentType)
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
                     .timeout(Duration.ofSeconds(30)).build();
             String body = tallyText(client.send(httpReq, HttpResponse.BodyHandlers.ofByteArray()));
             log.info("Tally response: {}", body.length() > 200 ? body.substring(0, 200) : body);
-            // Save last voucher number on success
-            if (body.contains("<CREATED>1</CREATED>") || body.contains("<ALTERED>1</ALTERED>")) {
+            // Save last voucher number on success - real invoice numbers only, so a trial voucher
+            // such as "test po 3" does not throw the next-number suggestion off.
+            if ((body.contains("<CREATED>1</CREATED>") || body.contains("<ALTERED>1</ALTERED>"))
+                    && nvl(req.getVoucherNumber()).matches("\\d+")) {
                 customData.saveLastVoucherNo(req.getVoucherNumber());
             }
             return body;
@@ -231,6 +253,251 @@ public class TallyInvoiceService {
 
     private static String normaliseForMatch(String s) {
         return s == null ? "" : s.toLowerCase().replaceAll("[^a-z0-9]", "");
+    }
+
+    // ── Link invoice lines to the customer's Sales Orders ─────────────────
+    // Accounts make every export invoice "against the order": each line is picked from the open
+    // Sales Order line for that PO. An imported line is only taken as picked when it carries what
+    // Tally's own export of such a line carries - worked out on 18-12-2026 by re-importing Tally's
+    // export of hand-made invoices ("test po", "test po 2"), which came in fully linked:
+    //   * STOCKITEMNAME is the order line's stock item, never the customer part number
+    //   * the batch carries ORDERNO, ORDERDUEDATE with the order line's own JD and P attributes,
+    //     ADDLEXPENSEAMOUNT 0, and AMSOOADTSTOSALESBATCH = the order's OA date (header
+    //     AMSOOADTSTO) or, for orders without one (Sulzer), the line's due date
+    //   * AMEYASALESDUEDATE = stock item + due date + PO, plus the print-name/drawing/part UDFs
+    // Without these Tally keeps the PO as text, does not select the order, and zeroes the amounts.
+
+    /** One line of a Sales Order in Tally, with what is still left to invoice on it. */
+    public static final class OrderLine {
+        final String orderVoucherNo, orderNo, stockItem, custPartNo, srNo, drawingNo, dueJd, dueDate, orderDate;
+        final double qty, rate;
+        double remaining;
+        OrderLine(String orderVoucherNo, String orderNo, String stockItem, String custPartNo, String srNo,
+                  String drawingNo, String dueJd, String dueDate, String orderDate, double qty, double rate) {
+            this.orderVoucherNo = orderVoucherNo; this.orderNo = orderNo; this.stockItem = stockItem;
+            this.custPartNo = custPartNo; this.srNo = srNo; this.drawingNo = drawingNo; this.dueJd = dueJd;
+            this.dueDate = dueDate; this.orderDate = orderDate; this.qty = qty; this.rate = rate;
+            this.remaining = qty;
+        }
+        String key() { return orderKey(orderNo, stockItem, dueDate); }
+    }
+
+    private static String orderKey(String orderNo, String item, String due) {
+        return nvl(orderNo).toUpperCase() + "|" + nvl(item).toUpperCase() + "|" + nvl(due).toUpperCase();
+    }
+
+    private static final Pattern VOUCHER_RX = Pattern.compile("<VOUCHER[ >].*?</VOUCHER>", Pattern.DOTALL);
+    private static final Pattern INV_RX = Pattern.compile(
+            "<ALLINVENTORYENTRIES\\.LIST>.*?</ALLINVENTORYENTRIES\\.LIST>", Pattern.DOTALL);
+    private static final Pattern BATCH_RX = Pattern.compile(
+            "<BATCHALLOCATIONS\\.LIST>.*?</BATCHALLOCATIONS\\.LIST>", Pattern.DOTALL);
+    private static final Pattern DUE_RX = Pattern.compile("<ORDERDUEDATE\\s+JD=\"(\\d+)\"\\s+P=\"([^\"]*)\">");
+    private static final Pattern NUM_RX = Pattern.compile("-?[0-9]+(?:\\.[0-9]+)?");
+
+    /** Runs a TDL collection export of the party's vouchers that pass {@code filter}. */
+    private String exportPartyVouchers(String partyName, String filter, String tallyServerOverride) throws Exception {
+        java.time.LocalDate today = java.time.LocalDate.now();
+        String from = today.minusYears(2).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        String to   = today.plusYears(1).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        String xml = String.format("""
+                <ENVELOPE>
+                 <HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>AmeyaPartyVch</ID></HEADER>
+                 <BODY><DESC>
+                  <STATICVARIABLES>
+                   <SVCURRENTCOMPANY>%s</SVCURRENTCOMPANY>
+                   <SVFROMDATE>%s</SVFROMDATE><SVTODATE>%s</SVTODATE>
+                   <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+                  </STATICVARIABLES>
+                  <TDL><TDLMESSAGE>
+                   <COLLECTION NAME="AmeyaPartyVch" ISMODIFY="No">
+                    <TYPE>Voucher</TYPE>
+                    <FETCH>VoucherNumber, Date, PartyLedgerName, VoucherTypeName, Reference, AllInventoryEntries.*, AllInventoryEntries.BatchAllocations.*</FETCH>
+                    <FILTER>AmeyaPartyVchFilter</FILTER>
+                   </COLLECTION>
+                   <SYSTEM TYPE="Formulae" NAME="AmeyaPartyVchFilter">%s AND $PartyLedgerName = "%s"</SYSTEM>
+                  </TDLMESSAGE></TDL>
+                 </DESC></BODY>
+                </ENVELOPE>""", escXml(companyName), from, to, filter, escXml(partyName).replace("\"", ""));
+        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
+        HttpRequest httpReq = HttpRequest.newBuilder()
+                .uri(URI.create(resolveTallyUrl(tallyServerOverride)))
+                .header("Content-Type", "application/xml; charset=UTF-8")
+                .POST(HttpRequest.BodyPublishers.ofString(xml, StandardCharsets.UTF_8))
+                .timeout(Duration.ofSeconds(120)).build();
+        return tallyText(client.send(httpReq, HttpResponse.BodyHandlers.ofByteArray()));
+    }
+
+    /**
+     * Every Sales Order line Tally holds for the party, with the quantity already invoiced against it
+     * (by the party's sales vouchers) taken off. Null when Tally cannot be read.
+     */
+    public List<OrderLine> fetchOpenOrderLines(String partyName, String tallyServerOverride) {
+        try {
+            String orders = exportPartyVouchers(partyName, "$$IsSalesOrder:$VoucherTypeName", tallyServerOverride);
+            List<OrderLine> out = new ArrayList<>();
+            Matcher vm = VOUCHER_RX.matcher(orders);
+            while (vm.find()) {
+                String v = vm.group();
+                String vchNo = unescapeXml(tagText(v, "VOUCHERNUMBER"));
+                String reference = unescapeXml(tagText(v, "REFERENCE"));
+                String oaDate = tagText(INV_RX.matcher(v).replaceAll(""), "UDF:AMSOOADTSTO");
+                Matcher im = INV_RX.matcher(v);
+                while (im.find()) {
+                    String l = im.group();
+                    String item = unescapeXml(tagText(l, "STOCKITEMNAME"));
+                    if (item.isEmpty()) continue;
+                    String orderNo = unescapeXml(tagText(l, "ORDERNO"));
+                    Matcher dm = DUE_RX.matcher(l);
+                    String jd = "", due = "";
+                    if (dm.find()) { jd = dm.group(1); due = dm.group(2).strip(); }
+                    String od = oaDate.matches("\\d{8}") ? oaDate : dueToYmd(due);
+                    out.add(new OrderLine(vchNo, orderNo.isEmpty() ? reference : orderNo, item,
+                            unescapeXml(tagText(l, "UDF:EIAMSODETPARTNOSTO")),
+                            tagText(l, "UDF:EIAMWEEKNODETSTO"),
+                            unescapeXml(tagText(l, "UDF:EIAMSODETDRAWINGNOSTO")),
+                            jd, due, od, firstNumber(tagText(l, "ACTUALQTY")), firstNumber(tagText(l, "RATE"))));
+                }
+            }
+            // Take off what the party's invoices already cleared, batch by batch.
+            String invoices = exportPartyVouchers(partyName, "$$IsSales:$VoucherTypeName", tallyServerOverride);
+            Map<String, Double> invoiced = new HashMap<>();
+            Matcher sv = VOUCHER_RX.matcher(invoices);
+            while (sv.find()) {
+                Matcher im = INV_RX.matcher(sv.group());
+                while (im.find()) {
+                    String l = im.group();
+                    String item = unescapeXml(tagText(l, "STOCKITEMNAME"));
+                    Matcher bm = BATCH_RX.matcher(l);
+                    while (bm.find()) {
+                        String b = bm.group();
+                        String orderNo = unescapeXml(tagText(b, "ORDERNO"));
+                        if (orderNo.isEmpty()) continue;
+                        Matcher dm = DUE_RX.matcher(b);
+                        String due = dm.find() ? dm.group(2).strip() : "";
+                        invoiced.merge(orderKey(orderNo, item, due), firstNumber(tagText(b, "ACTUALQTY")), Double::sum);
+                    }
+                }
+            }
+            for (OrderLine o : out) {
+                Double done = invoiced.get(o.key());
+                if (done == null || done <= 0) continue;
+                double take = Math.min(done, o.remaining);
+                o.remaining -= take;
+                invoiced.put(o.key(), done - take);
+            }
+            log.info("Read {} Sales Order lines from Tally for '{}'", out.size(), partyName);
+            return out;
+        } catch (Exception e) {
+            log.warn("Sales Order fetch failed for '{}': {}", partyName, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Matches every part to an open line on the party's Sales Orders in Tally and fills the part's
+     * order fields, so buildXml sends the invoice against the order. Match: same PO, then the
+     * customer part number on the order line (or, where the order has none, the drawing number in
+     * the order's stock item showing up in the part number), then the PO line number where the
+     * order records one, then the earliest line that still has quantity left. Parts that match
+     * nothing go in the old way. Returns one line of text per part saying what happened.
+     */
+    public List<String> linkSalesOrders(TallyCreateRequest req) {
+        List<String> report = new ArrayList<>();
+        if (req.getParts() == null || req.getParts().isEmpty()) return report;
+        List<OrderLine> lines = fetchOpenOrderLines(req.getPartyTally(), req.getTallyServer());
+        if (lines == null) { report.add("NOT LINKED: could not read Sales Orders from Tally - invoice sent without order links."); return report; }
+        if (lines.isEmpty()) { report.add("NOT LINKED: no Sales Orders in Tally for " + req.getPartyTally() + " - invoice sent without order links."); return report; }
+        for (TallyPartDTO p : req.getParts()) {
+            String po = nvl(p.getPoNo()), sr = nvl(p.getPoSrNo()), part = normPart(p.getPartNo());
+            int qty = Math.max(1, p.getQty());
+            String label = p.getPartNo() + " (PO " + (po.isEmpty() ? "-" : po) + (sr.isEmpty() ? "" : "/" + sr) + ")";
+            List<OrderLine> samePo = lines.stream().filter(l -> samePo(l.orderNo, po)).toList();
+            List<OrderLine> hits = samePo.stream().filter(l -> partMatches(l, part)).toList();
+            if (!sr.isEmpty()) {
+                List<OrderLine> bySr = hits.stream().filter(l -> sr.equals(nvl(l.srNo))).toList();
+                if (!bySr.isEmpty()) hits = bySr;
+            }
+            OrderLine pick = hits.stream().filter(l -> l.remaining >= qty - 0.0001).findFirst()
+                    .orElse(hits.stream().filter(l -> l.remaining > 0.0001).findFirst().orElse(null));
+            if (pick == null) {
+                report.add("NOT LINKED: " + label + (samePo.isEmpty() ? " - no Sales Order for this PO in Tally"
+                        : hits.isEmpty() ? " - no line on Sales Order " + samePo.get(0).orderVoucherNo + " matches this part"
+                        : " - its order line is already fully invoiced"));
+                continue;
+            }
+            pick.remaining -= qty;
+            p.setOrderStockItem(pick.stockItem);
+            p.setOrderNo(pick.orderNo);
+            p.setOrderDueDateJd(pick.dueJd);
+            p.setOrderDueDate(pick.dueDate);
+            p.setOrderDate(pick.orderDate);
+            p.setOrderDrawingNo(!nvl(pick.drawingNo).isEmpty() ? pick.drawingNo : drawingFromItem(pick.stockItem));
+            p.setOrderVoucherNo(pick.orderVoucherNo);
+            report.add("Linked: " + label + " -> " + pick.stockItem + ", Sales Order " + pick.orderVoucherNo
+                    + ", due " + pick.dueDate
+                    + (pick.remaining < -0.0001 ? String.format(" (more than the %.0f left on the order)", pick.remaining + qty) : "")
+                    + (pick.rate > 0 && Math.abs(pick.rate - p.getRatePc()) >= 0.005
+                        ? String.format(" (rate differs: order %.2f, DL %.2f)", pick.rate, p.getRatePc()) : ""));
+        }
+        return report;
+    }
+
+    private static boolean samePo(String orderNo, String po) {
+        String o = nvl(orderNo).toUpperCase(), p = nvl(po).toUpperCase();
+        return !p.isEmpty() && (o.equals(p) || o.startsWith(p + " "));
+    }
+
+    /** The order line names the customer part (ADAMS) or only carries our item name (Sulzer). */
+    private static boolean partMatches(OrderLine l, String normPartNo) {
+        if (normPartNo.isEmpty()) return false;
+        String cust = normPart(l.custPartNo);
+        if (!cust.isEmpty()) return cust.equals(normPartNo);
+        String best = "";
+        for (String chunk : drawingFromItem(l.stockItem).toUpperCase().split("[^A-Z0-9]+"))
+            if (chunk.length() > best.length()) best = chunk;
+        return best.length() >= 5 && normPartNo.contains(best);
+    }
+
+    /** "083 2-204256659-02 060 R" -> "2-204256659-02": the item name minus its code and suffix tokens. */
+    private static String drawingFromItem(String item) {
+        String[] t = nvl(item).split("\\s+");
+        return t.length >= 4 ? String.join(" ", Arrays.copyOfRange(t, 1, t.length - 2)) : nvl(item);
+    }
+
+    /** Part numbers on order lines sometimes carry a stray line break (stored as &#13;&#10;). */
+    private static String normPart(String s) {
+        return nvl(s).replaceAll("&#\\d+;", "").replaceAll("\\s+", "").toUpperCase();
+    }
+
+    /** "22-Oct-26" -> "20261022"; blank when it cannot be read. */
+    private static String dueToYmd(String due) {
+        try {
+            return java.time.LocalDate.parse(nvl(due), java.time.format.DateTimeFormatter.ofPattern("d-MMM-yy", Locale.ENGLISH))
+                    .format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        } catch (Exception e) { return ""; }
+    }
+
+    private static double firstNumber(String s) {
+        Matcher m = NUM_RX.matcher(nvl(s).replace(",", ""));
+        return m.find() ? Double.parseDouble(m.group()) : 0;
+    }
+
+    private static String tagText(String block, String tag) {
+        Matcher m = Pattern.compile("<" + Pattern.quote(tag) + "(?:\\s[^>]*)?>([^<]*)</" + Pattern.quote(tag) + ">")
+                .matcher(block);
+        return m.find() ? m.group(1).strip() : "";
+    }
+
+    /**
+     * Last page of the invoice narration (AMEYAVCHNARRLASTPAGENOSTO). Tally works it out from the
+     * printed length, which XML import cannot see, so this is an estimate from the line count -
+     * the most common value Accounts ended up with on 313 export invoices of 2026-27. They correct
+     * it on the voucher where the print runs longer or shorter.
+     */
+    static int estimateLastPage(int lines) {
+        if (lines <= 1) return 1;
+        if (lines <= 8) return 2;
+        return 2 + (int) Math.ceil((lines - 8) / 6.0);
     }
 
     // ── Compute invoice totals (currency/rate/amounts) for persistence ───
@@ -474,6 +741,48 @@ public class TallyInvoiceService {
             double ratePcInr = round2(ratePc * ex);
             String poNo   = nvl(p.getPoNo());
             String poSrNo = nvl(p.getPoSrNo());
+            // Linked to a Sales Order line (see linkSalesOrders): the line goes in under the order's
+            // stock item and carries the order fields Tally needs to take the order as picked.
+            boolean linked = !nvl(p.getOrderNo()).isEmpty() && !nvl(p.getOrderStockItem()).isEmpty();
+            String stockName = linked ? p.getOrderStockItem() : p.getPartNo();
+            // Same tag order as Tally's own export: the order reference before the amount,
+            // the due date and order date after the quantities.
+            String batchOrderHead = "";
+            String batchOrderXml = "";
+            String lineOrderXml = "";
+            if (linked) {
+                String due = nvl(p.getOrderDueDate());
+                String jd  = nvl(p.getOrderDueDateJd());
+                batchOrderHead = String.format("""
+                         <INDENTNO>&#4; Not Applicable</INDENTNO>
+                         <ORDERNO>%s</ORDERNO>
+                         <TRACKINGNUMBER>&#4; Not Applicable</TRACKINGNUMBER>
+                    """, escXml(p.getOrderNo()));
+                batchOrderXml = String.format("""
+                         <ADDLEXPENSEAMOUNT>%s0.00 @ %s %.2f/%s = -%s 0.00</ADDLEXPENSEAMOUNT>
+                         <ORDERDUEDATE%s P="%s">%s</ORDERDUEDATE>
+                         <UDF:AMSOOADTSTOSALESBATCH.LIST DESC="`AmSOOADtStoSalesBatch`" ISLIST="YES" TYPE="Date" INDEX="6096">
+                          <UDF:AMSOOADTSTOSALESBATCH DESC="`AmSOOADtStoSalesBatch`">%s</UDF:AMSOOADTSTOSALESBATCH>
+                         </UDF:AMSOOADTSTOSALESBATCH.LIST>
+                    """, currAmt, RS, ex, currAmt, RS,
+                        jd.isEmpty() ? "" : " JD=\"" + jd + "\"", escXml(due), escXml(due),
+                        escXml(nvl(p.getOrderDate())));
+                lineOrderXml = String.format("""
+                        <UDF:EIAMSALESDETDRAWINGNOSTO.LIST DESC="`EIAMSalesDetDrawingNoSto`" ISLIST="YES" TYPE="String" INDEX="7514">
+                         <UDF:EIAMSALESDETDRAWINGNOSTO DESC="`EIAMSalesDetDrawingNoSto`">%s</UDF:EIAMSALESDETDRAWINGNOSTO>
+                        </UDF:EIAMSALESDETDRAWINGNOSTO.LIST>
+                        <UDF:EIAMSALESDETPARTNOSTO.LIST DESC="`EIAMSalesDetPartNoSto`" ISLIST="YES" TYPE="String" INDEX="7516">
+                         <UDF:EIAMSALESDETPARTNOSTO DESC="`EIAMSalesDetPartNoSto`">%s</UDF:EIAMSALESDETPARTNOSTO>
+                        </UDF:EIAMSALESDETPARTNOSTO.LIST>
+                        <UDF:AMEYASALESDUEDATE.LIST DESC="`AmeyaSalesDueDate`" ISLIST="YES" TYPE="String" INDEX="7517">
+                         <UDF:AMEYASALESDUEDATE DESC="`AmeyaSalesDueDate`">%s</UDF:AMEYASALESDUEDATE>
+                        </UDF:AMEYASALESDUEDATE.LIST>
+                        <UDF:STOVCHSTKITEMPRINTNAMEDET.LIST DESC="`Sto VCHStkItemPrintNameDet`" ISLIST="YES" TYPE="String" INDEX="8070">
+                         <UDF:STOVCHSTKITEMPRINTNAMEDET DESC="`Sto VCHStkItemPrintNameDet`">%s</UDF:STOVCHSTKITEMPRINTNAMEDET>
+                        </UDF:STOVCHSTKITEMPRINTNAMEDET.LIST>
+                    """, escXml(nvl(p.getOrderDrawingNo())), escXml(nvl(p.getPartNo())),
+                        escXml(stockName + due + p.getOrderNo()), escXml(stockName));
+            }
             invXml.append(String.format("""
                        <ALLINVENTORYENTRIES.LIST>
                         <STOCKITEMNAME>%s</STOCKITEMNAME>
@@ -492,8 +801,10 @@ public class TallyInvoiceService {
                         <BATCHALLOCATIONS.LIST>
                          <GODOWNNAME>Main Location</GODOWNNAME><BATCHNAME>Primary Batch</BATCHNAME>
                          <DESTINATIONGODOWNNAME>Main Location</DESTINATIONGODOWNNAME>
+                %s
                          <AMOUNT>%s%.2f @ %s %.2f/%s = %s %.2f</AMOUNT>
                          <ACTUALQTY>%d NOS</ACTUALQTY><BILLEDQTY>%d NOS</BILLEDQTY>
+                %s
                         </BATCHALLOCATIONS.LIST>
                         <ACCOUNTINGALLOCATIONS.LIST>
                          <LEDGERNAME>%s</LEDGERNAME>
@@ -527,16 +838,20 @@ public class TallyInvoiceService {
                         <UDF:AMEYAITEMRATEPCSTO.LIST DESC="`AmeyaItemRatePcSto`" ISLIST="YES" TYPE="Number" INDEX="8262">
                          <UDF:AMEYAITEMRATEPCSTO DESC="`AmeyaItemRatePcSto`">%.2f</UDF:AMEYAITEMRATEPCSTO>
                         </UDF:AMEYAITEMRATEPCSTO.LIST>
+                %s
                        </ALLINVENTORYENTRIES.LIST>
                     """,
-                    escXml(p.getPartNo()), salesLedger, pHsnCode, pHsnDesc,
+                    escXml(stockName), salesLedger, pHsnCode, pHsnDesc,
                     currAmt, ratePc, RS, ratePcInr,
                     currAmt, f, RS, ex, currAmt, RS, inr, qty, qty,
+                    batchOrderHead,
                     currAmt, f, RS, ex, currAmt, RS, inr, qty, qty,
+                    batchOrderXml,
                     salesLedger,
                     currAmt, f, RS, ex, currAmt, RS, inr,
                     pHsnSel, pHsnDesc, pDrawback, pHsnCode,
-                    poNo, poSrNo, poSrNo, ratePc));
+                    poNo, poSrNo, poSrNo, ratePc,
+                    lineOrderXml));
         }
 
         String partyCountry = nvl(req.getPartyCountry());
@@ -649,6 +964,21 @@ public class TallyInvoiceService {
                     <UDF:AATPLAMEYAAUTHSINGSTO.LIST DESC="`AATPlAmeyaAuthsingSto`" ISLIST="YES" TYPE="String" INDEX="8239">
                      <UDF:AATPLAMEYAAUTHSINGSTO DESC="`AATPlAmeyaAuthsingSto`">MR. SHIRISH PANDE</UDF:AATPLAMEYAAUTHSINGSTO>
                     </UDF:AATPLAMEYAAUTHSINGSTO.LIST>
+                    <UDF:EXPORTENTRYDETAILSSTO.LIST DESC="`ExportEntryDetailsSto`" ISLIST="YES" TYPE="Logical" INDEX="8003">
+                     <UDF:EXPORTENTRYDETAILSSTO DESC="`ExportEntryDetailsSto`">Yes</UDF:EXPORTENTRYDETAILSSTO>
+                    </UDF:EXPORTENTRYDETAILSSTO.LIST>
+                    <UDF:STOPROFORMAINVDET.LIST DESC="`STOProformaINVDet`" ISLIST="YES" TYPE="Logical" INDEX="8004">
+                     <UDF:STOPROFORMAINVDET DESC="`STOProformaINVDet`">Yes</UDF:STOPROFORMAINVDET>
+                    </UDF:STOPROFORMAINVDET.LIST>
+                    <UDF:STOAREONEENTRY.LIST DESC="`StoAREOneEntry`" ISLIST="YES" TYPE="Logical" INDEX="8218">
+                     <UDF:STOAREONEENTRY DESC="`StoAREOneEntry`">Yes</UDF:STOAREONEENTRY>
+                    </UDF:STOAREONEENTRY.LIST>
+                    <UDF:VCHEXPORTAREUTIREMARKSLOGSTO.LIST DESC="`VCHExportAREUTIRemarksLogSto`" ISLIST="YES" TYPE="Logical" INDEX="8237">
+                     <UDF:VCHEXPORTAREUTIREMARKSLOGSTO DESC="`VCHExportAREUTIRemarksLogSto`">Yes</UDF:VCHEXPORTAREUTIREMARKSLOGSTO>
+                    </UDF:VCHEXPORTAREUTIREMARKSLOGSTO.LIST>
+                    <UDF:AMEYAVCHNARRLASTPAGENOSTO.LIST DESC="`AmeyaVchNarrLastPageNoSto`" ISLIST="YES" TYPE="Number" INDEX="8241">
+                     <UDF:AMEYAVCHNARRLASTPAGENOSTO DESC="`AmeyaVchNarrLastPageNoSto`">%d</UDF:AMEYAVCHNARRLASTPAGENOSTO>
+                    </UDF:AMEYAVCHNARRLASTPAGENOSTO.LIST>
                    </VOUCHER>
                   </TALLYMESSAGE></REQUESTDATA>
                  </IMPORTDATA></BODY>
@@ -671,7 +1001,8 @@ public class TallyInvoiceService {
                 nvl(req.getNetWeight()), nvl(req.getGrossWeight()),
                 nvl(req.getBoxSize()),
                 nvl(req.getBoxType()).isEmpty() ? "01 WOODEN BOX" : nvl(req.getBoxType()),
-                vn);
+                vn,
+                estimateLastPage(parts.size()));
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
@@ -740,6 +1071,12 @@ public class TallyInvoiceService {
      */
     static String tallyText(HttpResponse<byte[]> resp) {
         byte[] bytes = resp.body() == null ? new byte[0] : resp.body();
+        // A request sent as UTF-16 is answered in UTF-16 little-endian, without a byte-order mark:
+        // "<" then a zero byte. Read that as UTF-16, or "<CREATED>1</CREATED>" is never found.
+        if (bytes.length >= 2 && bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xFE)
+            return new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16LE);
+        if (bytes.length >= 2 && bytes[0] != 0 && bytes[1] == 0)
+            return new String(bytes, StandardCharsets.UTF_16LE);
         boolean ansi = resp.headers().firstValue("Unicode").map(v -> v.trim().equalsIgnoreCase("no")).orElse(false);
         if (!ansi) {
             try {
